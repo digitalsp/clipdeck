@@ -471,9 +471,126 @@ pub fn text_stats(text: &str) -> (u32, u32) {
     )
 }
 
+/// HTML 断片から検索・書式なし貼り付け用のプレーンテキストを抽出する
+///
+/// 外部の HTML パーサクレートに依存せずビルドとバイナリを軽量に保つため最小限の走査で処理する
+pub fn strip_html_to_plain_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len().min(4096));
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    let mut skip_tag: Option<&'static [u8]> = None;
+
+    while i < bytes.len() {
+        if let Some(end_tag) = skip_tag {
+            if bytes[i] == b'<'
+                && bytes.get(i + 1) == Some(&b'/')
+                && bytes
+                    .get(i + 2..i + 2 + end_tag.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(end_tag))
+            {
+                if let Some(rel) = bytes[i..].iter().position(|&b| b == b'>') {
+                    i += rel + 1;
+                    skip_tag = None;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        if bytes[i] == b'<' {
+            let Some(rel_end) = bytes[i..].iter().position(|&b| b == b'>') else {
+                break;
+            };
+            let tag_raw = &html[i + 1..i + rel_end];
+            let trimmed = tag_raw.trim();
+            let is_closing = trimmed.starts_with('/');
+            let name_src = trimmed.trim_start_matches('/').trim_start();
+            let name_len = name_src
+                .bytes()
+                .position(|b| b.is_ascii_whitespace() || b == b'/')
+                .unwrap_or(name_src.len());
+            let name = &name_src[..name_len];
+            if !is_closing {
+                if name.eq_ignore_ascii_case("script") {
+                    skip_tag = Some(b"script");
+                } else if name.eq_ignore_ascii_case("style") {
+                    skip_tag = Some(b"style");
+                } else if name.eq_ignore_ascii_case("br") {
+                    out.push('\n');
+                }
+            } else if matches_block_tag(name) && !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            i += rel_end + 1;
+            continue;
+        }
+
+        if bytes[i] == b'&' {
+            if let Some(rel_semi) = bytes[i..bytes.len().min(i + 16)]
+                .iter()
+                .position(|&b| b == b';')
+            {
+                let entity = &html[i + 1..i + rel_semi];
+                if let Some(decoded) = decode_html_entity(entity) {
+                    out.push(decoded);
+                    i += rel_semi + 1;
+                    continue;
+                }
+            }
+        }
+
+        let Some(ch) = html[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out.trim().to_owned()
+}
+
+fn matches_block_tag(name: &str) -> bool {
+    name.eq_ignore_ascii_case("p")
+        || name.eq_ignore_ascii_case("div")
+        || name.eq_ignore_ascii_case("li")
+        || name.eq_ignore_ascii_case("tr")
+        || name.eq_ignore_ascii_case("blockquote")
+        || name.eq_ignore_ascii_case("pre")
+        || (name.len() == 2
+            && name.as_bytes()[0].eq_ignore_ascii_case(&b'h')
+            && (b'1'..=b'6').contains(&name.as_bytes()[1]))
+}
+
+fn decode_html_entity(entity: &str) -> Option<char> {
+    match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some(' '),
+        _ => {
+            let num = entity.strip_prefix('#')?;
+            let code = if let Some(hex) = num.strip_prefix(['x', 'X']) {
+                u32::from_str_radix(hex, 16).ok()?
+            } else {
+                num.parse::<u32>().ok()?
+            };
+            char::from_u32(code)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_stripping_decodes_entities_and_preserves_breaks() {
+        let html = "<style>body{color:red}</style><p>Hello &amp; <b>世界</b></p><div>2行目<br>3&#x884C;目</div>";
+        assert_eq!(strip_html_to_plain_text(html), "Hello & 世界\n2行目\n3行目");
+    }
 
     fn kind_of(text: &str) -> ClipKind {
         classify(&NewClipInput::text(text)).kind

@@ -30,6 +30,8 @@ pub struct Config {
     pub store_images: bool,
     /// 起動時から記録を一時停止しておくか
     pub start_paused: bool,
+    /// デーモン起動時にピン留め以外の履歴を削除するか
+    pub clear_unpinned_on_boot: bool,
     pub theme: Theme,
     pub popup_width: u32,
     pub popup_height: u32,
@@ -46,6 +48,7 @@ impl Default for Config {
             max_item_size_mib: 32,
             store_images: true,
             start_paused: false,
+            clear_unpinned_on_boot: false,
             theme: Theme::System,
             popup_width: 420,
             popup_height: 580,

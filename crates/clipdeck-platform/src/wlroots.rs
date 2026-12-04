@@ -622,6 +622,17 @@ mod tests {
         assert_eq!(parse_sway_tree(r#"{"focused":false,"nodes":[]}"#), None);
     }
 
+    /// 偽コマンドの作成と外部プロセスの起動を直列化する
+    ///
+    /// 書き込み用に開いたスクリプトの記述子は、別スレッドが `fork` した子プロセスへ `exec` まで
+    /// 引き継がれる。その間にスクリプトを実行すると Linux は `ETXTBSY` を返すため、偽コマンドを
+    /// 使うテストは本体全体でこのロックを保持する。失敗時の再試行で回避しないのは、待ち時間の
+    /// 上限を決められず、まれに失敗するテストが残るため
+    fn spawn_guard() -> MutexGuard<'static, ()> {
+        static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+        lock(&SPAWN_LOCK)
+    }
+
     /// wl-clipboard と同じ引数を受け付ける偽のコマンドを作る
     fn fake_tools(dir: &Path, types: &str, contents: &[(&str, &str)]) -> Tools {
         let mut cases = String::new();
@@ -659,6 +670,7 @@ mod tests {
 
     #[test]
     fn fetches_text_with_html() {
+        let _guard = spawn_guard();
         let dir = tempfile::tempdir().unwrap();
         let tools = fake_tools(
             dir.path(),
@@ -676,6 +688,7 @@ mod tests {
 
     #[test]
     fn fetch_skips_secret_hint() {
+        let _guard = spawn_guard();
         let dir = tempfile::tempdir().unwrap();
         let tools = fake_tools(
             dir.path(),
@@ -690,6 +703,7 @@ mod tests {
 
     #[test]
     fn fetches_image_and_uri_list() {
+        let _guard = spawn_guard();
         let dir = tempfile::tempdir().unwrap();
         let tools = fake_tools(dir.path(), "image/png\\n", &[("image/png", "PNGDATA")]);
         let input = fetch_clipboard(&tools).unwrap().unwrap();
@@ -709,6 +723,7 @@ mod tests {
 
     #[test]
     fn watch_emits_only_data_events_and_reports_exit() {
+        let _guard = spawn_guard();
         let dir = tempfile::tempdir().unwrap();
         let tools = fake_tools(dir.path(), "text/plain\\n", &[("text/plain", "watched")]);
         let mut backend = WlrootsBackend::with_tools(Compositor::Other, tools, None);
@@ -729,6 +744,7 @@ mod tests {
 
     #[test]
     fn copy_only_paste_writes_clipboard_and_suppresses_echo() {
+        let _guard = spawn_guard();
         let dir = tempfile::tempdir().unwrap();
         let tools = fake_tools(
             dir.path(),
@@ -755,6 +771,7 @@ mod tests {
 
     #[test]
     fn paste_without_key_tool_reports_missing_tool() {
+        let _guard = spawn_guard();
         let dir = tempfile::tempdir().unwrap();
         let tools = fake_tools(dir.path(), "", &[]);
         let backend = WlrootsBackend::with_tools(Compositor::Other, tools, None);
@@ -766,6 +783,7 @@ mod tests {
 
     #[test]
     fn missing_wl_paste_is_reported() {
+        let _guard = spawn_guard();
         let tools = Tools {
             wl_paste: "/nonexistent/wl-paste".into(),
             wl_copy: "/nonexistent/wl-copy".into(),

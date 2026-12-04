@@ -208,12 +208,14 @@ struct Inner {
     atoms: Atoms,
     keymap: KeyMap,
     owned: Mutex<OwnedSelection>,
+    previous_window: Mutex<Option<Window>>,
     self_writes: Mutex<SelfWriteCache>,
 }
 
 pub struct X11Backend {
     inner: Arc<Inner>,
     thread: Option<JoinHandle<()>>,
+    events: Option<Sender<PlatformEvent>>,
 }
 
 impl X11Backend {
@@ -265,10 +267,12 @@ impl X11Backend {
                 screen_height,
                 atoms,
                 keymap,
+                previous_window: Mutex::default(),
                 owned: Mutex::new(OwnedSelection::default()),
                 self_writes: Mutex::new(SelfWriteCache::default()),
             }),
             thread: None,
+            events: None,
         })
     }
 
@@ -402,6 +406,7 @@ impl PlatformBackend for X11Backend {
         )?;
         self.grab_hotkey()?;
         inner.conn.flush()?;
+        self.events = Some(events.clone());
         let inner = Arc::clone(&self.inner);
         let handle = std::thread::Builder::new()
             .name("clipdeck-x11".into())
@@ -421,12 +426,51 @@ impl PlatformBackend for X11Backend {
         Ok(())
     }
 
+    fn request_toggle(&self) -> Result<()> {
+        let pos = self.inner.conn.query_pointer(self.inner.root)?.reply()?;
+        let event = toggle_event(&self.inner, pos.root_x, pos.root_y)?;
+        self.events
+            .as_ref()
+            .ok_or(PlatformError::Unsupported("X11 イベントの通知先"))?
+            .send(event)
+            .map_err(|_| PlatformError::Unsupported("X11 イベントの通知先"))?;
+        Ok(())
+    }
+
+    fn restore_focus(&self) -> Result<()> {
+        let inner = &self.inner;
+        if let Some(window) = *lock(&inner.previous_window) {
+            let activate = ClientMessageEvent::new(
+                32,
+                window,
+                inner.atoms._NET_ACTIVE_WINDOW,
+                [2, CURRENT_TIME, 0, 0, 0],
+            );
+            inner.conn.send_event(
+                false,
+                inner.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                activate,
+            )?;
+            inner
+                .conn
+                .set_input_focus(
+                    x11rb::protocol::xproto::InputFocus::PARENT,
+                    window,
+                    CURRENT_TIME,
+                )?
+                .check()?;
+            inner.conn.flush()?;
+        }
+        Ok(())
+    }
+
     fn active_app(&self) -> Option<String> {
         active_app(&self.inner).ok().flatten()
     }
 }
 
-fn active_app(inner: &Inner) -> Result<Option<String>> {
+fn active_window(inner: &Inner) -> Result<Option<Window>> {
     let reply = inner
         .conn
         .get_property(
@@ -438,18 +482,39 @@ fn active_app(inner: &Inner) -> Result<Option<String>> {
             1,
         )?
         .reply()?;
-    let Some(window) = reply
+    Ok(reply
         .value32()
         .and_then(|mut v| v.next())
-        .filter(|&w| w != NONE)
-    else {
+        .filter(|&w| w != NONE))
+}
+
+fn active_app(inner: &Inner) -> Result<Option<String>> {
+    let Some(window) = active_window(inner)? else {
         return Ok(None);
     };
+    window_class(inner, window)
+}
+fn window_class(inner: &Inner, window: Window) -> Result<Option<String>> {
     let class = inner
         .conn
         .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)?
         .reply()?;
     Ok(parse_wm_class(&class.value))
+}
+
+fn toggle_event(inner: &Inner, x: i16, y: i16) -> Result<PlatformEvent> {
+    let win = active_window(inner)?;
+    let focused_app = win.map(|w| window_class(inner, w)).transpose()?.flatten();
+    if focused_app.as_deref() != Some("clipdeck") {
+        *lock(&inner.previous_window) = win;
+    }
+    Ok(PlatformEvent::TogglePopup {
+        pointer_x: i32::from(x),
+        pointer_y: i32::from(y),
+        monitor: workarea(inner),
+        scale: 1.,
+        focused_app,
+    })
 }
 
 fn workarea(inner: &Inner) -> MonitorRect {
@@ -538,12 +603,8 @@ fn event_loop(inner: &Inner, events: &Sender<PlatformEvent>) {
                 Ok(())
             }
             Event::KeyPress(ev) => {
-                let toggle = PlatformEvent::TogglePopup {
-                    pointer_x: i32::from(ev.root_x),
-                    pointer_y: i32::from(ev.root_y),
-                    monitor: workarea(inner),
-                    scale: 1.0,
-                    focused_app: active_app(inner).ok().flatten(),
+                let Ok(toggle) = toggle_event(inner, ev.root_x, ev.root_y) else {
+                    continue;
                 };
                 if events.send(toggle).is_err() {
                     return;

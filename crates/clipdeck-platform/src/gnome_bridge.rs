@@ -145,6 +145,11 @@ impl PlatformBackend for GnomeBridgeBackend {
             plain_text_base64: request
                 .plain_text
                 .as_deref()
+                // 同じ本文を二度 Base64 化すると大きなテキストがフレームの上限を超える
+                .filter(|t| {
+                    request.data.len() <= protocol::MAX_FRAME_SIZE / 3
+                        || t.as_bytes() != request.data
+                })
                 .map(|t| encode_base64(t.as_bytes())),
             use_terminal_paste: request.use_terminal_paste,
             copy_only: request.copy_only,
@@ -171,6 +176,12 @@ fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, events: &Sender<Pl
             break;
         }
         let Ok(stream) = stream else { continue };
+        if stream
+            .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+            .is_err()
+        {
+            continue;
+        }
         let Ok(reader) = stream.try_clone() else {
             continue;
         };
@@ -232,6 +243,10 @@ fn handle_message(
     events: &Sender<PlatformEvent>,
 ) -> bool {
     let event = match message {
+        BridgeToDaemon::FocusChanged { focused_app } => {
+            *lock(&shared.last_focused_app) = focused_app;
+            return true;
+        }
         BridgeToDaemon::Ping => {
             let _ = shared.send(&DaemonToBridge::Pong, Some(generation));
             return true;

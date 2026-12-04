@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/clipdeck-core", "crates/clipdeck-platform"]
+members = [
+    "crates/clipdeck-core",
+    "crates/clipdeck-platform",
+    "crates/clipdeck-ui",
+    "crates/clipdeck-bin",
+]
 
 [workspace.package]
 edition = "2024"
@@ -10,15 +15,21 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 clipdeck-core = { path = "crates/clipdeck-core" }
+clipdeck-platform = { path = "crates/clipdeck-platform" }
+clipdeck-ui = { path = "crates/clipdeck-ui" }
 base64 = "0.23"
 blake3 = "1.8"
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+softbuffer = { git = "https://github.com/rust-windowing/softbuffer", rev = "9a7c9caf4ac29a8ae361d68c9a5babb97e36dc70", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 tempfile = "3"
 thiserror = "2"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 toml = "1"
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
 x11rb = { version = "0.14", features = ["xfixes", "xtest"] }
 
 [workspace.lints.rust]

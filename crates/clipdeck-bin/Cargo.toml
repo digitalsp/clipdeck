@@ -1,0 +1,25 @@
+[package]
+name = "clipdeck-bin"
+description = "ClipDeck の統合バイナリ（デーモン・CLI）"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "clipdeck"
+path = "src/main.rs"
+
+[dependencies]
+clipdeck-core.workspace = true
+clipdeck-platform.workspace = true
+clipdeck-ui.workspace = true
+
+signal-hook = "0.3"
+image.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
