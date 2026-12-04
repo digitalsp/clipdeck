@@ -15,8 +15,23 @@ use crate::theme::Rgba;
 /// レイアウトキャッシュの上限。超えたら最も古く使われたものから捨てる
 const LAYOUT_CACHE_MAX: usize = 384;
 
-const SANS_CANDIDATES: &[&str] = &["Ubuntu Sans", "Noto Sans CJK JP"];
-const MONO_CANDIDATES: &[&str] = &["Moralerspace Neon HWJPDOC", "DejaVu Sans Mono"];
+const SANS_CANDIDATES: &[&str] = &[
+    "Noto Sans CJK JP",
+    "BIZ UDPGothic",
+    "IBM Plex Sans JP",
+    "IPAexGothic",
+    "IPAGothic",
+    "VL PGothic",
+    "TakaoPGothic",
+    "Noto Sans",
+    "Ubuntu Sans",
+];
+const MONO_CANDIDATES: &[&str] = &[
+    "Moralerspace Neon HWJPDOC",
+    "Noto Sans Mono CJK JP",
+    "DejaVu Sans Mono",
+    "Noto Sans Mono",
+];
 const EMOJI_CANDIDATES: &[&str] = &["Noto Color Emoji", "Apple Color Emoji", "Twemoji Mozilla"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -132,13 +147,11 @@ pub struct TextEngine {
     clock: u64,
 }
 
-fn pick_family(fonts: &FontSystem, candidates: &[&str]) -> Option<String> {
+fn pick_family(db: &cosmic_text::fontdb::Database, candidates: &[&str]) -> Option<String> {
     candidates
         .iter()
         .find(|name| {
-            fonts
-                .db()
-                .faces()
+            db.faces()
                 .any(|face| face.families.iter().any(|(family, _)| family == *name))
         })
         .map(|name| (*name).to_owned())
@@ -146,13 +159,19 @@ fn pick_family(fonts: &FontSystem, candidates: &[&str]) -> Option<String> {
 
 impl TextEngine {
     pub fn new() -> Self {
-        // 日本語の字形（漢字の地域差）を正しく選ばせるため、ロケールを日本語に固定する
         let mut db = cosmic_text::fontdb::Database::new();
         db.load_system_fonts();
-        let fonts = FontSystem::new_with_locale_and_db("ja-JP".to_owned(), db);
-        let sans = pick_family(&fonts, SANS_CANDIDATES);
-        let mono = pick_family(&fonts, MONO_CANDIDATES);
-        let emoji = pick_family(&fonts, EMOJI_CANDIDATES);
+        let sans = pick_family(&db, SANS_CANDIDATES);
+        let mono = pick_family(&db, MONO_CANDIDATES);
+        let emoji = pick_family(&db, EMOJI_CANDIDATES);
+        if let Some(name) = &sans {
+            db.set_sans_serif_family(name);
+        }
+        if let Some(name) = &mono {
+            db.set_monospace_family(name);
+        }
+        // cosmic-text の Unix フォールバックは "ja-JP" ではなく "ja" のみ日本語として扱うため "ja" を渡す
+        let fonts = FontSystem::new_with_locale_and_db("ja".to_owned(), db);
         Self {
             fonts,
             swash: SwashCache::new(),
@@ -252,8 +271,10 @@ impl TextEngine {
                 style.max_lines.max(1) as usize,
             )));
         }
+        // Noto Sans CJK JP には SemiBold(600) がなく、指定するとウェイト一致の明朝体へ
+        // フォールバックするため BOLD(700) を使う
         let weight = if style.bold {
-            Weight::SEMIBOLD
+            Weight::BOLD
         } else {
             Weight::NORMAL
         };
@@ -490,5 +511,50 @@ mod tests {
     fn text_ids_hash_content() {
         assert_eq!(TextId::of("a"), TextId::of("a"));
         assert_ne!(TextId::of("a"), TextId::of("b"));
+    }
+
+    #[test]
+    fn japanese_text_uses_gothic_jp_font_without_serif_or_sc_fallback() {
+        let mut engine = TextEngine::new();
+        let has_noto_jp = engine.sans.as_deref() == Some("Noto Sans CJK JP");
+        let styles = [
+            TextStyle::new(14.0, 20.0),
+            TextStyle::new(14.0, 20.0).bold(),
+            TextStyle::new(13.0, 18.0).mono(),
+            TextStyle::new(13.0, 18.0).mono().bold(),
+        ];
+        let sample = "履歴を直前に貼り付ける ClipDeck 123";
+        for (idx, style) in styles.into_iter().enumerate() {
+            let layout = engine.layout(TextId::Hash(idx as u64 + 1), sample, style, None, 1.0);
+            let font_ids: Vec<_> = layout
+                .buffer
+                .layout_runs()
+                .flat_map(|run| run.glyphs.iter().map(|g| g.font_id))
+                .collect();
+            assert!(!font_ids.is_empty());
+            for font_id in font_ids {
+                let face = engine.fonts.db().face(font_id).unwrap();
+                let families: Vec<&str> = face.families.iter().map(|(f, _)| f.as_str()).collect();
+                for name in &families {
+                    assert!(
+                        !name.contains("Serif") && !name.contains("Mincho"),
+                        "明朝体が選ばれました: style={style:?}, families={families:?}"
+                    );
+                    assert!(
+                        !name.contains("CJK SC")
+                            && !name.contains("CJK TC")
+                            && !name.contains("CJK HK")
+                            && !name.contains("CJK KR"),
+                        "日本語以外の CJK フォントが選ばれました: style={style:?}, families={families:?}"
+                    );
+                }
+                if has_noto_jp && style.font == FontKind::Sans {
+                    assert!(
+                        families.contains(&"Noto Sans CJK JP"),
+                        "Noto Sans CJK JP が選ばれませんでした: style={style:?}, families={families:?}"
+                    );
+                }
+            }
+        }
     }
 }
