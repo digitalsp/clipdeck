@@ -331,7 +331,7 @@ impl SelfWriteCache {
         self.entries.iter().any(|(h, _)| *h == hash)
     }
 
-    /// 取り込み候補が自己書き込みか（画像ならバイト列、テキストなら本文で照合）
+    /// 取り込み候補が自己書き込みか（画像・本文・HTML のいずれかで照合）
     pub fn is_self_write_input(&mut self, input: &NewClipInput) -> bool {
         let now = Instant::now();
         input
@@ -342,6 +342,10 @@ impl SelfWriteCache {
                 .text
                 .as_deref()
                 .is_some_and(|t| self.is_self_write_at(t.as_bytes(), now))
+            || input
+                .html
+                .as_deref()
+                .is_some_and(|h| self.is_self_write_at(h.as_bytes(), now))
     }
 
     fn expire(&mut self, now: Instant) {
@@ -524,6 +528,11 @@ mod tests {
         assert!(
             cache.is_self_write_input(&NewClipInput::image("image/png", b"<b>plain</b>".to_vec()))
         );
+        assert!(cache.is_self_write_input(&NewClipInput {
+            mime_type: "text/html".into(),
+            html: Some("<b>plain</b>".into()),
+            ..NewClipInput::default()
+        }));
         assert!(!cache.is_self_write_input(&NewClipInput::text("other")));
     }
 

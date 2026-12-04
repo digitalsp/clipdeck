@@ -162,6 +162,9 @@ fn capture_pin_paste_and_restart() -> Result<()> {
     assert!(use_terminal_paste);
     assert!(!copy_only);
     assert_eq!(protocol::decode_base64(&data_base64)?, b"keep");
+    let before_restart = list()?;
+    assert_eq!(before_restart.len(), 2);
+    assert_eq!(before_restart[1].id, id);
     stop(&mut daemon, "-TERM")?;
     let mut daemon = start()?;
     let items = list()?;

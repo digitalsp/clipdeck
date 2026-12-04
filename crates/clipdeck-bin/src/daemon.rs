@@ -208,7 +208,7 @@ impl Worker {
                 p.copy_only = copy_only;
                 self.paste(p)?;
                 self.store.mark_used(id)?;
-                Reply::Ok
+                return Ok(Reply::Ok);
             }
         };
         self.notify(UiCommand::RefreshItems);

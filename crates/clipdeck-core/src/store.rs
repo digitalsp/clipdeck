@@ -327,15 +327,11 @@ impl Store {
         Ok(())
     }
 
-    /// 貼り付けに使った項目を最新として扱う
+    /// 貼り付けに使った回数を記録する。コピーした時系列順を保つため `updated_at` は変えない
     pub fn mark_used(&mut self, id: ClipId) -> Result<()> {
-        self.mark_used_at(id, now_ms())
-    }
-
-    pub fn mark_used_at(&mut self, id: ClipId, now: i64) -> Result<()> {
         let changed = self.conn.execute(
-            "UPDATE clips SET updated_at = ?2, use_count = use_count + 1 WHERE id = ?1",
-            params![id.0, now],
+            "UPDATE clips SET use_count = use_count + 1 WHERE id = ?1",
+            [id.0],
         )?;
         if changed == 0 {
             return Err(Error::NotFound(id.0));
@@ -1306,14 +1302,16 @@ mod tests {
     }
 
     #[test]
-    fn mark_used_moves_item_to_top() {
+    fn mark_used_keeps_copy_order() {
         let mut f = fixture();
         let a = f.store.insert_at(&NewClipInput::text("a"), 1).unwrap();
         let b = f.store.insert_at(&NewClipInput::text("b"), 2).unwrap();
         assert_eq!(ids(&list(&f.store, "")), vec![b.id.0, a.id.0]);
-        f.store.mark_used_at(a.id, 3).unwrap();
-        assert_eq!(ids(&list(&f.store, "")), vec![a.id.0, b.id.0]);
-        assert_eq!(f.store.summary(a.id).unwrap().use_count, 2);
+        f.store.mark_used(a.id).unwrap();
+        assert_eq!(ids(&list(&f.store, "")), vec![b.id.0, a.id.0]);
+        let summary = f.store.summary(a.id).unwrap();
+        assert_eq!(summary.updated_at, 1);
+        assert_eq!(summary.use_count, 2);
     }
 
     #[test]
