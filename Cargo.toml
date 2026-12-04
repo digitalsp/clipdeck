@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = ["crates/clipdeck-core", "crates/clipdeck-platform"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+clipdeck-core = { path = "crates/clipdeck-core" }
+base64 = "0.23"
+blake3 = "1.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+toml = "1"
+x11rb = { version = "0.14", features = ["xfixes", "xtest"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

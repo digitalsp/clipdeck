@@ -1,0 +1,21 @@
+[package]
+name = "clipdeck-platform"
+description = "ClipDeck のデスクトップ環境別バックエンド（GNOME ブリッジ / wlroots / X11）"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+blake3.workspace = true
+clipdeck-core.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+x11rb.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
