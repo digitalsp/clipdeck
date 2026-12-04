@@ -165,41 +165,78 @@ fn doctor() {
         _ => {}
     }
 }
-fn demo(path: &str) -> Result<()> {
-    let now = now_ms();
+fn demo(args: &[String]) -> Result<()> {
+    use clipdeck_core::model::TabKind;
+    let Some((path, rest)) = args.split_first() else {
+        return Err(USAGE.into());
+    };
     let mut scene = clipdeck_ui::SnapshotScene::default();
-    for (n, (text, app)) in [
-        ("来週の打ち合わせは火曜日の午後です。📅", "Text Editor"),
-        ("#649BFF", "Inkscape"),
-        ("fn main() {\n    println!(\"Hello, world!\");\n}", "Code"),
-        ("https://www.rust-lang.org/learn", "Firefox"),
-        ("レビューが完了しました 🎉", "Text Editor"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let input = NewClipInput::text(text);
-        let class = classify::classify(&input);
-        scene.items.push(ClipSummary {
-            id: ClipId(n as i64 + 1),
-            kind: class.kind,
-            color: class.color,
-            preview_text: text.into(),
-            char_count: text.chars().count() as u32,
-            line_count: text.lines().count() as u32,
-            byte_size: text.len() as u64,
-            mime_type: input.mime_type,
-            source_app: Some(app.into()),
-            image_width: None,
-            image_height: None,
-            thumb_path: None,
-            pinned: n == 1,
-            created_at: now,
-            updated_at: now - n as i64 * 60000,
-            use_count: 0,
-        });
+    let mut scale = 2.0f32;
+    let mut empty = false;
+    let mut iter = rest.iter().map(String::as_str);
+    while let Some(opt) = iter.next() {
+        match opt {
+            "--light" => scene.light = true,
+            "--paused" => scene.paused = true,
+            "--confirm-clear" => scene.confirm_clear = true,
+            "--empty" => empty = true,
+            "--query" => scene.query = iter.next().ok_or("検索文字列を指定してください")?.into(),
+            "--scale" => scale = iter.next().ok_or("倍率を指定してください")?.parse()?,
+            "--tab" => {
+                scene.tab = match iter.next().ok_or("タブを指定してください")? {
+                    "history" => TabKind::History,
+                    "pinned" => TabKind::Pinned,
+                    "emoji" => TabKind::Emoji,
+                    "kaomoji" => TabKind::Kaomoji,
+                    "symbols" => TabKind::Symbols,
+                    other => return Err(format!("不明なタブ: {other}").into()),
+                };
+            }
+            _ => return Err(format!("不明なオプション: {opt}").into()),
+        }
     }
-    let pix = clipdeck_ui::render_snapshot(&scene, 1.);
+    if scene.tab == TabKind::Emoji && !empty {
+        scene.recent_expressions = vec!["🎉".into(), "👍".into(), "🔥".into(), "🚀".into()];
+    }
+    let now = now_ms();
+    if !empty {
+        for (n, (text, app, html)) in [
+            ("来週の打ち合わせは火曜日の午後です。📅", "Text Editor", false),
+            ("#649BFF", "Inkscape", false),
+            ("fn main() {\n    println!(\"Hello, world!\");\n}", "Code", false),
+            ("https://www.rust-lang.org/learn", "Firefox", false),
+            ("デザイン確認メモ — コントラスト比 4.5:1 以上", "Firefox", true),
+            ("レビューが完了しました 🎉", "Text Editor", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut input = NewClipInput::text(text);
+            if html {
+                input.html = Some(format!("<p>{text}</p>"));
+            }
+            let class = classify::classify(&input);
+            scene.items.push(ClipSummary {
+                id: ClipId(n as i64 + 1),
+                kind: class.kind,
+                color: class.color,
+                preview_text: text.into(),
+                char_count: text.chars().count() as u32,
+                line_count: text.lines().count() as u32,
+                byte_size: text.len() as u64,
+                mime_type: input.mime_type,
+                source_app: Some(app.into()),
+                image_width: None,
+                image_height: None,
+                thumb_path: None,
+                pinned: n == 1,
+                created_at: now,
+                updated_at: now - n as i64 * 60000,
+                use_count: 0,
+            });
+        }
+    }
+    let pix = clipdeck_ui::render_snapshot(&scene, scale);
     let mut rgba = Vec::with_capacity(pix.data().len());
     for px in pix.pixels() {
         let c = px.demultiply();
@@ -227,7 +264,7 @@ fn run() -> Result<()> {
             doctor();
             Ok(())
         }
-        ("render-demo", [path]) => demo(path),
+        ("render-demo", rest) if !rest.is_empty() => demo(rest),
         ("--help" | "-h", []) => {
             println!("{USAGE}");
             Ok(())

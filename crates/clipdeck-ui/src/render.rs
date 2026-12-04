@@ -21,6 +21,9 @@ pub struct SnapshotScene {
     pub tab: TabKind,
     pub query: String,
     pub light: bool,
+    pub paused: bool,
+    pub confirm_clear: bool,
+    pub recent_expressions: Vec<String>,
 }
 pub fn render_snapshot(scene: &SnapshotScene, scale: f32) -> Pixmap {
     let scale = if scale.is_finite() {
@@ -28,9 +31,17 @@ pub fn render_snapshot(scene: &SnapshotScene, scale: f32) -> Pixmap {
     } else {
         1.
     };
-    let mut s = UiState::new(DEFAULT_BODY_W, DEFAULT_BODY_H, SHADOW_MARGIN, false);
+    let mut s = UiState::new(DEFAULT_BODY_W, DEFAULT_BODY_H, SHADOW_MARGIN, scene.paused);
     s.set_tab(scene.tab);
-    s.insert_text(&scene.query);
+    s.confirm_clear = scene.confirm_clear;
+    if let Some(kind) = s.expression_kind() {
+        if !scene.recent_expressions.is_empty() {
+            s.on_recent(kind, scene.recent_expressions.clone());
+        }
+    }
+    if !scene.query.is_empty() {
+        s.insert_text(&scene.query);
+    }
     s.on_items(s.list_request_id, scene.items.clone());
     let f = s.frame();
     let mut image = Pixmap::new(
@@ -105,7 +116,9 @@ impl Painter<'_> {
         );
     }
     fn label(&mut self, r: Rect, t: &str, size: f32, color: Rgba) {
-        let style = TextStyle::new(size, size + 4.);
+        self.label_styled(r, t, TextStyle::new(size, size + 4.), color);
+    }
+    fn label_styled(&mut self, r: Rect, t: &str, style: TextStyle, color: Rgba) {
         let (w, h) = self
             .font
             .measure(TextId::of(t), t, style, None, self.c.scale);
@@ -119,10 +132,18 @@ impl Painter<'_> {
         );
     }
     fn icon(&mut self, r: Rect, i: Icon, color: Rgba) {
+        self.icon_sized(r, i, 16., color);
+    }
+    fn icon_sized(&mut self, r: Rect, i: Icon, size: f32, color: Rgba) {
         icons::draw(
             &mut self.c,
             i,
-            Rect::new(r.x + (r.w - 16.) / 2., r.center_y() - 8., 16., 16.),
+            Rect::new(
+                r.x + (r.w - size) / 2.,
+                r.center_y() - size / 2.,
+                size,
+                size,
+            ),
             color,
         );
     }
@@ -136,8 +157,9 @@ impl Painter<'_> {
     fn header(&mut self, s: &UiState, f: Frame) {
         let p = self.p;
         let row = f.header.inset(PAD, 7.);
-        let clear_w = if s.confirm_clear { 92. } else { 28. };
-        let tab_w = ((row.w - clear_w - 34.) / 5.).min(68.);
+        let clear_w = if s.confirm_clear { 88. } else { 28. };
+        let pause_w = if s.paused && !s.confirm_clear { 66. } else { 28. };
+        let tab_w = ((row.w - clear_w - pause_w - 10.) / 5.).min(68.);
         self.c
             .round(Rect::new(row.x, row.y, tab_w * 5., row.h), 8., p.segment);
         for (i, (tab, icon)) in TabKind::ALL
@@ -154,33 +176,84 @@ impl Painter<'_> {
             let r = Rect::new(row.x + i as f32 * tab_w, row.y, tab_w, row.h);
             let active = tab == s.tab;
             self.target(r, HitTarget::Tab(tab));
-            if active || s.hover == Some(HitTarget::Tab(tab)) {
-                self.c.round(r.inset(1., 1.), 7., p.segment_active);
+            if active {
+                self.c.round(r.inset(1.5, 1.5), 6.5, p.segment_active);
+            } else if s.hover == Some(HitTarget::Tab(tab)) {
+                self.c.round(r.inset(1.5, 1.5), 6.5, p.button_hover);
             }
             let color = if active { p.accent } else { p.text_secondary };
             if tab_w >= 54. {
-                self.icon(Rect::new(r.x + 2., r.y, 19., r.h), icon, color);
-                self.label(
-                    Rect::new(r.x + 19., r.y, r.w - 19., r.h),
-                    tab.label(),
-                    11.,
+                let label = tab.label();
+                let style = if active {
+                    TextStyle::new(11.5, 15.5).bold()
+                } else {
+                    TextStyle::new(11.5, 15.5)
+                };
+                let (lw, lh) = self
+                    .font
+                    .measure(TextId::of(label), label, style, None, self.c.scale);
+                let lw = lw / self.c.scale;
+                let lh = lh / self.c.scale;
+                let icon_sz = 13.5;
+                let gap = 3.5;
+                let start_x = r.x + ((r.w - (icon_sz + gap + lw)) / 2.).max(3.);
+                self.icon_sized(Rect::new(start_x, r.y, icon_sz, r.h), icon, icon_sz, color);
+                self.text(
+                    Rect::new(
+                        start_x + icon_sz + gap,
+                        r.center_y() - lh / 2.,
+                        (r.right() - (start_x + icon_sz + gap)).max(0.),
+                        r.h,
+                    ),
+                    label,
+                    style,
                     color,
+                    TextId::of(label),
                 );
             } else {
-                self.icon(r, icon, color);
+                self.icon_sized(r, icon, 15., color);
             }
         }
         let clear = Rect::new(row.right() - clear_w, row.y, clear_w, row.h);
-        self.button(
-            s,
-            Rect::new(clear.x - 30., row.y, 28., row.h),
-            HitTarget::Pause,
-            if s.paused { Icon::Resume } else { Icon::Pause },
-            if s.paused { p.paused } else { p.text_secondary },
-        );
+        let pause_r = Rect::new(clear.x - pause_w - 4., row.y, pause_w, row.h);
+        if s.paused && !s.confirm_clear {
+            self.target(pause_r, HitTarget::Pause);
+            self.c.round(pause_r, 7., p.paused_bg);
+            self.c
+                .round_stroke(pause_r, 7., 1., p.paused.with_alpha(130));
+            let label = "停止中";
+            let style = TextStyle::new(11., 15.).bold();
+            let (lw, lh) = self
+                .font
+                .measure(TextId::of(label), label, style, None, self.c.scale);
+            let lw = lw / self.c.scale;
+            let lh = lh / self.c.scale;
+            let start_x = pause_r.x + ((pause_r.w - (12. + 3. + lw)) / 2.).max(3.);
+            self.icon_sized(
+                Rect::new(start_x, pause_r.y, 12., pause_r.h),
+                Icon::Resume,
+                12.,
+                p.paused,
+            );
+            self.text(
+                Rect::new(start_x + 15., pause_r.center_y() - lh / 2., lw + 2., lh),
+                label,
+                style,
+                p.paused,
+                TextId::of(label),
+            );
+        } else {
+            self.button(
+                s,
+                pause_r,
+                HitTarget::Pause,
+                if s.paused { Icon::Resume } else { Icon::Pause },
+                if s.paused { p.paused } else { p.text_secondary },
+            );
+        }
         if s.confirm_clear {
             self.target(clear, HitTarget::ClearAll);
-            self.c.round(clear, 8., p.danger);
+            self.c.round(clear, 7., p.danger);
             self.label(clear, "未ピンを削除", 11., p.body);
         } else {
             self.button(
@@ -192,14 +265,30 @@ impl Painter<'_> {
             );
         }
         let field = f.search.inset(PAD, 3.);
-        self.c.round(field, 8., p.field_border);
-        self.c.round(field.inset(1., 1.), 7., p.field);
-        self.icon(
-            Rect::new(field.x + 3., field.y, 26., field.h),
+        self.c.round(field, 8., p.field);
+        self.c.round_stroke(
+            field,
+            8.,
+            1.,
+            if s.query.is_empty() && s.preedit.is_none() {
+                p.field_border
+            } else {
+                p.accent_border
+            },
+        );
+        self.icon_sized(
+            Rect::new(field.x + 5., field.y, 24., field.h),
             Icon::Search,
+            15.,
             p.text_muted,
         );
-        let edit = Rect::new(field.x + 32., field.center_y() - 10., field.w - 62., 20.);
+        let right_reserve = if s.query.is_empty() { 12. } else { 68. };
+        let edit = Rect::new(
+            field.x + 32.,
+            field.center_y() - 10.,
+            (field.w - 32. - right_reserve).max(40.),
+            20.,
+        );
         let pre = s.preedit.as_ref();
         let value = format!("{}{}", s.query, pre.map_or("", |v| v.text.as_str()));
         let style = TextStyle::new(14., 20.);
@@ -215,7 +304,14 @@ impl Painter<'_> {
                     )
                 });
         if value.is_empty() {
-            self.text(edit, "検索", style, p.text_muted, TextId::of("検索"));
+            // キャレットとプレースホルダ文字が重ならないよう余白を取る
+            self.text(
+                Rect::new(edit.x + 5., edit.y, (edit.w - 5.).max(0.), edit.h),
+                "検索",
+                style,
+                p.text_muted,
+                TextId::of("検索"),
+            );
         } else {
             let old = self.clip;
             self.clip = intersect(edit, old);
@@ -229,16 +325,33 @@ impl Painter<'_> {
             );
             if pre.is_some() {
                 let u = intersect(
-                    Rect::new(edit.x + start - offset, edit.bottom() - 1., end - start, 1.),
+                    Rect::new(
+                        edit.x + start - offset,
+                        edit.bottom() - 1.5,
+                        end - start,
+                        1.5,
+                    ),
                     edit,
                 );
                 self.c.round(u, 0., p.accent);
             }
             self.clip = old;
             if !s.query.is_empty() {
+                let count = if s.is_list_tab() {
+                    s.items.len()
+                } else {
+                    s.cells.len()
+                };
+                let count_label = format!("{count}件");
+                self.label(
+                    Rect::new(field.right() - 64., field.y, 34., field.h),
+                    &count_label,
+                    11.,
+                    p.text_muted,
+                );
                 self.button(
                     s,
-                    Rect::new(field.right() - 28., field.y, 26., field.h),
+                    Rect::new(field.right() - 28., field.y + 3., 24., field.h - 6.),
                     HitTarget::SearchClear,
                     Icon::Clear,
                     p.text_muted,
@@ -247,8 +360,8 @@ impl Painter<'_> {
         }
         if pre.is_none_or(|v| v.cursor.is_some()) {
             self.c.round(
-                Rect::new(edit.x + caret.min(edit.w - 2.), edit.y + 2., 1., 16.),
-                0.,
+                Rect::new(edit.x + caret.min(edit.w - 2.), edit.y + 2., 1.5, 16.),
+                0.75,
                 p.accent,
             );
         }
@@ -292,10 +405,11 @@ impl Painter<'_> {
         let b = s.boxes[i];
         let hover = s.hover.and_then(HitTarget::item_index) == Some(i);
         self.target(r, HitTarget::Item(i));
+        let selected = i == s.selected;
         self.c.round(
             r,
             CARD_RADIUS,
-            if i == s.selected {
+            if selected {
                 p.card_selected
             } else if hover {
                 p.card_hover
@@ -303,9 +417,10 @@ impl Painter<'_> {
                 p.card
             },
         );
-        if i == s.selected {
-            self.c
-                .round(Rect::new(r.x, r.y + 9., 3., r.h - 18.), 1.5, p.accent);
+        if selected {
+            self.c.round_stroke(r, CARD_RADIUS, 1.25, p.accent_border);
+        } else {
+            self.c.round_stroke(r, CARD_RADIUS, 1., p.card_border);
         }
         let mut body = Rect::new(
             r.x + CARD_PAD_X,
@@ -319,8 +434,9 @@ impl Painter<'_> {
         match item.kind {
             ClipKind::Color => {
                 if let Some(v) = item.color {
+                    let swatch = Rect::new(body.x, body.y, SWATCH, SWATCH);
                     self.c.round(
-                        Rect::new(body.x, body.y, SWATCH, SWATCH),
+                        swatch,
                         6.,
                         Rgba {
                             r: v.r,
@@ -329,12 +445,15 @@ impl Painter<'_> {
                             a: v.a,
                         },
                     );
-                    body.x += 36.;
-                    body.w -= 36.;
+                    self.c.round_stroke(swatch, 6., 1., p.field_border);
+                    body.x += 38.;
+                    body.w -= 38.;
+                    body.y += ((SWATCH - TEXT_LINE) / 2.).max(0.);
                 }
             }
             ClipKind::Code => {
                 self.c.round(body, 6., p.code_bg);
+                self.c.round_stroke(body, 6., 1., p.card_border);
                 body = body.inset(CODE_PAD, CODE_PAD);
                 style = TextStyle::new(CODE_SIZE, CODE_LINE).mono().lines(b.lines);
             }
@@ -437,6 +556,99 @@ impl Painter<'_> {
             self.icon(Rect::new(r.right() - 32., y, 24., 23.), pin, pin_color);
         }
     }
+    fn empty_state(&mut self, s: &UiState, c: Rect) {
+        let p = self.p;
+        let cy = c.y + c.h * 0.42;
+        let (icon, label, show_clear) = if !s.query.is_empty() {
+            (Icon::Search, "一致する項目なし", true)
+        } else if s.tab == TabKind::Pinned {
+            (Icon::Pin, "ピン留めなし", false)
+        } else {
+            (Icon::History, "履歴なし", false)
+        };
+        let badge = Rect::new(c.x + (c.w - 40.) / 2., cy - 36., 40., 40.);
+        self.c.round(badge, 12., p.pill);
+        self.icon_sized(badge, icon, 18., p.text_muted);
+        self.label(
+            Rect::new(c.x, cy + 12., c.w, 20.),
+            label,
+            13.,
+            p.text_secondary,
+        );
+        if show_clear {
+            let btn = Rect::new(c.x + (c.w - 108.) / 2., cy + 40., 108., 28.);
+            self.target(btn, HitTarget::SearchClear);
+            self.c.round(
+                btn,
+                7.,
+                if s.hover == Some(HitTarget::SearchClear) {
+                    p.button_hover
+                } else {
+                    p.pill
+                },
+            );
+            self.c.round_stroke(btn, 7., 1., p.divider);
+            self.label(btn, "検索をクリア", 11.5, p.text);
+        }
+    }
+    fn footer_hints(&mut self, r: Rect, is_list_tab: bool) {
+        let p = self.p;
+        let hints: &[(&str, &str)] = if is_list_tab {
+            &[
+                ("Enter", "貼付"),
+                ("Shift+Enter", "プレーン"),
+                ("Alt+1-9", "即貼付"),
+                ("Esc", "閉じる"),
+            ]
+        } else {
+            &[
+                ("↑↓←→", "移動"),
+                ("Enter", "貼付"),
+                ("Ctrl+C", "コピー"),
+                ("Esc", "閉じる"),
+            ]
+        };
+        let key_style = TextStyle::new(10., 14.);
+        let label_style = TextStyle::new(10.5, 14.);
+        let scale = self.c.scale;
+        let mut widths = [(0.0f32, 0.0f32); 4];
+        let mut total = 0.0f32;
+        for (idx, (k, l)) in hints.iter().enumerate() {
+            let kw = self
+                .font
+                .measure(TextId::of(k), k, key_style, None, scale)
+                .0
+                / scale
+                + 10.;
+            let lw = self
+                .font
+                .measure(TextId::of(l), l, label_style, None, scale)
+                .0
+                / scale;
+            widths[idx] = (kw, lw);
+            total += kw + 4. + lw;
+            if idx + 1 < hints.len() {
+                total += 12.;
+            }
+        }
+        let mut x = r.x + ((r.w - total) / 2.).max(PAD);
+        for (idx, (k, l)) in hints.iter().enumerate() {
+            let (kw, lw) = widths[idx];
+            let cap = Rect::new(x, r.center_y() - 8.5, kw, 17.);
+            self.c.round(cap, 4., p.pill);
+            self.c.round_stroke(cap, 4., 1., p.divider);
+            self.label(cap, k, 10., p.text_secondary);
+            x += kw + 4.;
+            self.text(
+                Rect::new(x, r.center_y() - 7., lw + 2., 15.),
+                l,
+                label_style,
+                p.text_muted,
+                TextId::of(l),
+            );
+            x += lw + 12.;
+        }
+    }
 }
 pub fn render(
     image: &mut Pixmap,
@@ -460,58 +672,62 @@ pub fn render(
         hits: Targets::default(),
     };
     v.c.shadow(f.body, BODY_RADIUS, p.shadow);
-    v.c.round(f.body, BODY_RADIUS, p.body_border);
-    v.c.round(f.body.inset(1., 1.), BODY_RADIUS - 1., p.body);
-    v.c.round(
-        Rect::new(
-            f.body.x + BODY_RADIUS,
-            f.body.y + 1.,
-            f.body.w - 2. * BODY_RADIUS,
-            1.,
-        ),
-        0.,
-        p.body_border,
-    );
+    v.c.round(f.body, BODY_RADIUS, p.body);
+    v.c.round_stroke(f.body, BODY_RADIUS, 1., p.body_border);
     v.header(s, f);
     let c = f.content;
     let top = s.scroll.offset;
     v.clip = c;
     v.c.mask = v.c.clip(c, 0.);
     if let Some(kind) = s.expression_kind() {
-        let spec = GridSpec::for_kind(kind);
-        for (label, y) in [
-            ("最近使用", s.grid.recent_label_top()),
-            ("すべて", s.grid.all_label_top()),
-        ] {
-            if let Some(y) = y {
-                v.text(
-                    Rect::new(c.x + 5., c.y + y - top, c.w, SECTION_LABEL_H),
-                    label,
-                    TextStyle::new(12., 20.),
-                    p.text_secondary,
-                    TextId::of(label),
-                );
-            }
-        }
-        for (row, &y) in s
-            .grid
-            .row_tops
-            .iter()
-            .enumerate()
-            .skip_while(|(_, y)| **y + s.grid.cell_h <= top)
-            .take_while(|(_, y)| **y < top + c.h)
-        {
-            for (col, i) in s.grid.rows[row].clone().enumerate() {
-                let w = c.w / spec.cols as f32;
-                let r =
-                    Rect::new(c.x + col as f32 * w, c.y + y - top, w, spec.cell_h).inset(2., 2.);
-                v.target(r, HitTarget::Cell(i));
-                if s.selected == i || s.hover == Some(HitTarget::Cell(i)) {
-                    v.c.round(r, 8., p.card_selected);
+        if s.cells.is_empty() {
+            v.empty_state(s, c);
+        } else {
+            let spec = GridSpec::for_kind(kind);
+            for (label, y) in [
+                ("最近使用", s.grid.recent_label_top()),
+                ("すべて", s.grid.all_label_top()),
+            ] {
+                if let Some(y) = y {
+                    v.text(
+                        Rect::new(c.x + 5., c.y + y - top, c.w, SECTION_LABEL_H),
+                        label,
+                        TextStyle::new(11.5, 20.).bold(),
+                        p.text_secondary,
+                        TextId::of(label),
+                    );
                 }
-                v.label(r, s.cells[i].value(), spec.font_size, p.text);
+            }
+            for (row, &y) in s
+                .grid
+                .row_tops
+                .iter()
+                .enumerate()
+                .skip_while(|(_, y)| **y + s.grid.cell_h <= top)
+                .take_while(|(_, y)| **y < top + c.h)
+            {
+                for (col, i) in s.grid.rows[row].clone().enumerate() {
+                    let w = c.w / spec.cols as f32;
+                    let r = Rect::new(c.x + col as f32 * w, c.y + y - top, w, spec.cell_h)
+                        .inset(2., 2.);
+                    v.target(r, HitTarget::Cell(i));
+                    if s.selected == i {
+                        v.c.round(r, 8., p.card_selected);
+                        v.c.round_stroke(r, 8., 1.25, p.accent_border);
+                    } else if s.hover == Some(HitTarget::Cell(i)) {
+                        v.c.round(r, 8., p.card_hover);
+                    }
+                    let cell_style = if kind == clipdeck_core::model::ExpressionKind::Emoji {
+                        TextStyle::new(spec.font_size, spec.font_size + 4.).emoji()
+                    } else {
+                        TextStyle::new(spec.font_size, spec.font_size + 4.)
+                    };
+                    v.label_styled(r, s.cells[i].value(), cell_style, p.text);
+                }
             }
         }
+    } else if s.items.is_empty() {
+        v.empty_state(s, c);
     } else {
         let now = now_ms();
         let start = s.boxes.partition_point(|b| b.top + b.height <= top);
@@ -557,12 +773,7 @@ pub fn render(
         0.,
         p.divider,
     );
-    v.label(
-        f.footer,
-        "↑ ↓  選択        Enter  貼り付け        Esc  閉じる",
-        11.,
-        p.text_muted,
-    );
+    v.footer_hints(f.footer, s.is_list_tab());
     v.hits
 }
 

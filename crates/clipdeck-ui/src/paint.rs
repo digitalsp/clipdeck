@@ -1,5 +1,5 @@
 use crate::{geometry::Rect, theme::Rgba};
-use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
 
 pub struct Canvas<'a> {
     pub image: &'a mut Pixmap,
@@ -44,11 +44,24 @@ impl Canvas<'_> {
             );
         }
     }
+    pub fn round_stroke(&mut self, r: Rect, radius: f32, width: f32, color: Rgba) {
+        let half = width / 2.;
+        if let Some(p) = rounded(r.inset(half, half), (radius - half).max(0.)) {
+            let mut paint = Paint::default();
+            paint.set_color(color.to_skia());
+            let stroke = Stroke {
+                width,
+                ..Default::default()
+            };
+            self.image
+                .stroke_path(&p, &paint, &stroke, self.transform(), self.mask.as_ref());
+        }
+    }
     pub fn shadow(&mut self, r: Rect, radius: f32, c: Rgba) {
         for step in (1..=10).rev() {
             let d = step as f32;
             let mut box_ = r.inset(-d, -d);
-            box_.y += 2.;
+            box_.y += 3.;
             // 本体の内側は直後に塗りつぶすため、影は外周だけに描く
             if let (Some(outer), Some(inner)) = (rounded(box_, radius + d), rounded(r, radius)) {
                 let mut ring = PathBuilder::new();

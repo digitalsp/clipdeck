@@ -17,11 +17,13 @@ const LAYOUT_CACHE_MAX: usize = 384;
 
 const SANS_CANDIDATES: &[&str] = &["Ubuntu Sans", "Noto Sans CJK JP"];
 const MONO_CANDIDATES: &[&str] = &["Moralerspace Neon HWJPDOC", "DejaVu Sans Mono"];
+const EMOJI_CANDIDATES: &[&str] = &["Noto Color Emoji", "Apple Color Emoji", "Twemoji Mozilla"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontKind {
     Sans,
     Mono,
+    Emoji,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,6 +54,11 @@ impl TextStyle {
 
     pub const fn mono(mut self) -> Self {
         self.font = FontKind::Mono;
+        self
+    }
+
+    pub const fn emoji(mut self) -> Self {
+        self.font = FontKind::Emoji;
         self
     }
 
@@ -120,6 +127,7 @@ pub struct TextEngine {
     swash: SwashCache,
     sans: Option<String>,
     mono: Option<String>,
+    emoji: Option<String>,
     layouts: HashMap<LayoutKey, TextLayout>,
     clock: u64,
 }
@@ -144,11 +152,13 @@ impl TextEngine {
         let fonts = FontSystem::new_with_locale_and_db("ja-JP".to_owned(), db);
         let sans = pick_family(&fonts, SANS_CANDIDATES);
         let mono = pick_family(&fonts, MONO_CANDIDATES);
+        let emoji = pick_family(&fonts, EMOJI_CANDIDATES);
         Self {
             fonts,
             swash: SwashCache::new(),
             sans,
             mono,
+            emoji,
             layouts: HashMap::new(),
             clock: 0,
         }
@@ -158,6 +168,7 @@ impl TextEngine {
         match font {
             FontKind::Sans => self.sans.as_deref().map_or(Family::SansSerif, Family::Name),
             FontKind::Mono => self.mono.as_deref().map_or(Family::Monospace, Family::Name),
+            FontKind::Emoji => self.emoji.as_deref().map_or(Family::SansSerif, Family::Name),
         }
     }
 
