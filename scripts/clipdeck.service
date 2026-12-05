@@ -1,5 +1,5 @@
 [Unit]
-Description=ClipDeck clipboard history
+Description=ClipDeck clipboard history application
 PartOf=graphical-session.target
 After=graphical-session-pre.target
 

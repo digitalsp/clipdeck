@@ -1,7 +1,7 @@
 {
   "uuid": "clipdeck@clipdeck.dev",
   "name": "ClipDeck",
-  "description": "ClipDeck のクリップボード履歴と貼り付けを GNOME Shell に接続します。",
+  "description": "ClipDeck と GNOME Shell を連携し、クリップボードの監視と自動貼り付けを行います。",
   "shell-version": ["45", "46", "47", "48"],
   "settings-schema": "org.gnome.shell.extensions.clipdeck"
 }
