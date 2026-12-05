@@ -12,6 +12,7 @@ pub const SHADOW_MARGIN: f32 = 12.0;
 pub const BODY_RADIUS: f32 = 14.0;
 
 pub const PAD: f32 = 10.0;
+pub const DRAG_BAR_H: f32 = 16.0;
 pub const HEADER_H: f32 = 44.0;
 pub const SEARCH_H: f32 = 40.0;
 pub const FILTER_H: f32 = 28.0;
@@ -96,6 +97,7 @@ pub struct Frame {
     pub window_w: f32,
     pub window_h: f32,
     pub body: Rect,
+    pub drag_bar: Rect,
     pub header: Rect,
     pub search: Rect,
     pub filter: Option<Rect>,
@@ -109,7 +111,8 @@ pub struct Frame {
 impl Frame {
     pub fn new(body_w: f32, body_h: f32, margin: f32, tab: TabKind) -> Self {
         let body = Rect::new(margin, margin, body_w, body_h);
-        let header = Rect::new(body.x, body.y, body.w, HEADER_H);
+        let drag_bar = Rect::new(body.x, body.y, body.w, DRAG_BAR_H);
+        let header = Rect::new(body.x, drag_bar.bottom(), body.w, HEADER_H);
         let search = Rect::new(body.x, header.bottom(), body.w, SEARCH_H);
         let filter =
             (tab == TabKind::History).then(|| Rect::new(body.x, search.bottom(), body.w, FILTER_H));
@@ -134,11 +137,39 @@ impl Frame {
             window_w: body_w + 2.0 * margin,
             window_h: body_h + 2.0 * margin,
             body,
+            drag_bar,
             header,
             search,
             filter,
             content,
             detail,
+            footer,
+        }
+    }
+
+    pub fn new_settings(body_w: f32, body_h: f32, margin: f32) -> Self {
+        let body = Rect::new(margin, margin, body_w, body_h);
+        let drag_bar = Rect::new(body.x, body.y, body.w, DRAG_BAR_H);
+        let header = Rect::new(body.x, drag_bar.bottom(), body.w, HEADER_H);
+        let search = Rect::new(body.x, header.bottom(), body.w, 0.0);
+        let footer = Rect::new(body.x, body.bottom() - FOOTER_H, body.w, FOOTER_H);
+        let content_top = header.bottom() + 4.0;
+        let content = Rect::new(
+            body.x + PAD,
+            content_top,
+            body.w - 2.0 * PAD,
+            (footer.y - content_top).max(0.0),
+        );
+        Self {
+            window_w: body_w + 2.0 * margin,
+            window_h: body_h + 2.0 * margin,
+            body,
+            drag_bar,
+            header,
+            search,
+            filter: None,
+            content,
+            detail: None,
             footer,
         }
     }
@@ -412,12 +443,29 @@ mod tests {
         assert_eq!(f.window_w, 454.0);
         assert_eq!(f.window_h, 604.0);
         let filter = f.filter.unwrap();
+        assert_eq!(f.drag_bar.y, f.body.y);
+        assert_eq!(f.drag_bar.h, DRAG_BAR_H);
+        assert_eq!(f.header.y, f.drag_bar.bottom());
         assert_eq!(f.search.y, f.header.bottom());
         assert_eq!(filter.y, f.search.bottom());
         assert!(f.content.y >= filter.bottom());
         assert_eq!(f.content.bottom(), f.footer.y);
         assert_eq!(f.footer.bottom(), f.body.bottom());
         assert!(f.detail.is_none());
+    }
+
+    #[test]
+    fn settings_frame_omits_search_filter_and_detail() {
+        let f = Frame::new_settings(420.0, 580.0, 12.0);
+        assert_eq!(f.drag_bar.y, f.body.y);
+        assert_eq!(f.header.y, f.drag_bar.bottom());
+        assert_eq!(f.search.y, f.header.bottom());
+        assert_eq!(f.search.h, 0.0);
+        assert!(f.filter.is_none());
+        assert!(f.detail.is_none());
+        assert_eq!(f.content.y, f.header.bottom() + 4.0);
+        assert_eq!(f.content.bottom(), f.footer.y);
+        assert_eq!(f.footer.bottom(), f.body.bottom());
     }
 
     #[test]

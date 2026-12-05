@@ -9,6 +9,14 @@ use crate::paths;
 use crate::store::write_atomic;
 
 pub const CONFIG_FILE: &str = "config.toml";
+pub const MIN_HISTORY: u32 = 10;
+pub const MAX_HISTORY: u32 = 5000;
+pub const MIN_ITEM_SIZE_MIB: u32 = 1;
+pub const MAX_ITEM_SIZE_MIB: u32 = 256;
+pub const MIN_POPUP_WIDTH: u32 = 360;
+pub const MAX_POPUP_WIDTH: u32 = 720;
+pub const MIN_POPUP_HEIGHT: u32 = 420;
+pub const MAX_POPUP_HEIGHT: u32 = 900;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -97,6 +105,35 @@ impl Config {
     pub fn max_item_bytes(&self) -> u64 {
         u64::from(self.max_item_size_mib) * 1024 * 1024
     }
+
+    /// 数値設定を許容範囲へ丸め、アプリ一覧の空白・空文字・重複を除去する
+    pub fn sanitized(&self) -> Self {
+        Self {
+            max_history: self.max_history.clamp(MIN_HISTORY, MAX_HISTORY),
+            max_item_size_mib: self
+                .max_item_size_mib
+                .clamp(MIN_ITEM_SIZE_MIB, MAX_ITEM_SIZE_MIB),
+            store_images: self.store_images,
+            start_paused: self.start_paused,
+            clear_unpinned_on_boot: self.clear_unpinned_on_boot,
+            theme: self.theme,
+            popup_width: self.popup_width.clamp(MIN_POPUP_WIDTH, MAX_POPUP_WIDTH),
+            popup_height: self.popup_height.clamp(MIN_POPUP_HEIGHT, MAX_POPUP_HEIGHT),
+            excluded_apps: sanitize_app_list(&self.excluded_apps),
+            extra_terminals: sanitize_app_list(&self.extra_terminals),
+        }
+    }
+}
+
+fn sanitize_app_list(list: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(list.len());
+    for item in list {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -155,5 +192,49 @@ mod tests {
     #[test]
     fn max_item_bytes_converts_mib() {
         assert_eq!(Config::default().max_item_bytes(), 32 * 1024 * 1024);
+    }
+
+    #[test]
+    fn sanitized_clamps_numbers_and_dedups_app_lists() {
+        let raw = Config {
+            max_history: 1,
+            max_item_size_mib: 999,
+            popup_width: 100,
+            popup_height: 2000,
+            excluded_apps: vec![
+                "  firefox  ".into(),
+                "".into(),
+                "   ".into(),
+                "firefox".into(),
+                "1password".into(),
+            ],
+            extra_terminals: vec![
+                " kitty ".into(),
+                "wezterm".into(),
+                "kitty".into(),
+                "\t".into(),
+            ],
+            ..Config::default()
+        };
+        let clean = raw.sanitized();
+        assert_eq!(clean.max_history, MIN_HISTORY);
+        assert_eq!(clean.max_item_size_mib, MAX_ITEM_SIZE_MIB);
+        assert_eq!(clean.popup_width, MIN_POPUP_WIDTH);
+        assert_eq!(clean.popup_height, MAX_POPUP_HEIGHT);
+        assert_eq!(clean.excluded_apps, vec!["firefox", "1password"]);
+        assert_eq!(clean.extra_terminals, vec!["kitty", "wezterm"]);
+
+        let upper = Config {
+            max_history: 99_999,
+            max_item_size_mib: 0,
+            popup_width: 9999,
+            popup_height: 10,
+            ..Config::default()
+        }
+        .sanitized();
+        assert_eq!(upper.max_history, MAX_HISTORY);
+        assert_eq!(upper.max_item_size_mib, MIN_ITEM_SIZE_MIB);
+        assert_eq!(upper.popup_width, MAX_POPUP_WIDTH);
+        assert_eq!(upper.popup_height, MIN_POPUP_HEIGHT);
     }
 }

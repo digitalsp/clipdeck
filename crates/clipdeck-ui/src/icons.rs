@@ -18,6 +18,10 @@ pub enum Icon {
     File,
     Plain,
     Trash,
+    Settings,
+    Back,
+    Plus,
+    Minus,
 }
 
 pub fn draw(c: &mut Canvas<'_>, icon: Icon, r: Rect, color: Rgba) {
@@ -109,6 +113,33 @@ pub fn draw(c: &mut Canvas<'_>, icon: Icon, r: Rect, color: Rgba) {
             &[(10., 4.), (10., 16.)],
             &[(7., 16.), (13., 16.)],
         ],
+        Settings => {
+            p.push_circle(10., 10., 2.6);
+            let mut started = false;
+            for i in 0..6u8 {
+                let base = f32::from(i) * 60.0;
+                for (deg, r) in [
+                    (base - 11.0, 8.0),
+                    (base + 11.0, 8.0),
+                    (base + 21.0, 5.4),
+                    (base + 39.0, 5.4),
+                ] {
+                    let (s, c) = deg.to_radians().sin_cos();
+                    let (x, y) = (10.0 + r * c, 10.0 + r * s);
+                    if !started {
+                        p.move_to(x, y);
+                        started = true;
+                    } else {
+                        p.line_to(x, y);
+                    }
+                }
+            }
+            p.close();
+            &[]
+        }
+        Back => &[&[(16., 10.), (4., 10.)], &[(10., 4.), (4., 10.), (10., 16.)]],
+        Plus => &[&[(10., 4.), (10., 16.)], &[(4., 10.), (16., 10.)]],
+        Minus => &[&[(4., 10.), (16., 10.)]],
     };
     for line in paths {
         if let Some((&(x, y), rest)) = line.split_first() {

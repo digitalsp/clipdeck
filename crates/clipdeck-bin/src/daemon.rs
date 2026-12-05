@@ -35,6 +35,10 @@ enum Event {
     Ui(UiRequest),
     Stop,
 }
+enum PendingShow {
+    Toggle,
+    OpenSettings,
+}
 struct Worker {
     store: Store,
     config: Config,
@@ -43,12 +47,43 @@ struct Worker {
     connected: bool,
     paused: bool,
     focus: Option<String>,
+    pending_show: Option<PendingShow>,
 }
 impl Worker {
     fn notify(&self, c: UiCommand) {
         if let Some(ui) = &self.ui {
             ui.send(c);
         }
+    }
+    fn request_show(&mut self, pending: PendingShow) -> Result<()> {
+        if self.ui.is_none() {
+            return Err("ヘッドレスモードではポップアップを開けません".into());
+        }
+        let env = self.backend()?.env();
+        if matches!(env, DesktopEnv::GnomeWayland | DesktopEnv::X11) {
+            self.pending_show = Some(pending);
+            if let Err(e) = self.backend()?.request_toggle() {
+                self.pending_show = None;
+                return Err(e.into());
+            }
+        } else {
+            self.focus = self.backend()?.active_app();
+            let cmd = match pending {
+                PendingShow::Toggle => UiCommand::Toggle(ShowRequest::default()),
+                PendingShow::OpenSettings => UiCommand::OpenSettings(ShowRequest::default()),
+            };
+            self.notify(cmd);
+        }
+        Ok(())
+    }
+    fn update_config(&mut self, config: Config) -> Result<Config> {
+        let config = config.sanitized();
+        config.save(&Config::default_path()?)?;
+        self.config = config.clone();
+        self.store.prune_history(self.config.max_history)?;
+        self.notify(UiCommand::ConfigUpdated(config.clone()));
+        self.notify(UiCommand::RefreshItems);
+        Ok(config)
     }
     fn backend(&self) -> Result<&dyn PlatformBackend> {
         self.backend
@@ -119,17 +154,21 @@ impl Worker {
                 }));
             }
             Request::Toggle => {
-                if self.ui.is_none() {
-                    return Err("ヘッドレスモードではポップアップを開けません".into());
-                }
-                let backend = self.backend()?;
-                if matches!(backend.env(), DesktopEnv::GnomeWayland | DesktopEnv::X11) {
-                    backend.request_toggle()?;
-                } else {
-                    self.focus = backend.active_app();
-                    self.notify(UiCommand::Toggle(ShowRequest::default()));
-                }
+                self.request_show(PendingShow::Toggle)?;
                 return Ok(Reply::Ok);
+            }
+            Request::OpenSettings => {
+                self.request_show(PendingShow::OpenSettings)?;
+                return Ok(Reply::Ok);
+            }
+            Request::GetConfig => {
+                return Ok(Reply::Config {
+                    config: self.config.clone(),
+                });
+            }
+            Request::UpdateConfig { config } => {
+                let config = self.update_config(config)?;
+                return Ok(Reply::Config { config });
             }
             Request::List {
                 query,
@@ -272,6 +311,10 @@ impl Worker {
             UiRequest::Delete(id) => Request::Delete { id },
             UiRequest::ClearUnpinned => Request::ClearUnpinned,
             UiRequest::SetPaused(paused) => Request::SetPaused { paused },
+            UiRequest::UpdateConfig(config) => {
+                self.update_config(config)?;
+                return Ok(());
+            }
             UiRequest::Closed { restore_focus } => {
                 if restore_focus {
                     self.backend()?.restore_focus()?;
@@ -293,13 +336,18 @@ impl Worker {
                 ..
             } => {
                 self.focus = focused_app;
-                self.notify(UiCommand::Toggle(ShowRequest {
+                let show = ShowRequest {
                     anchor: Some(Anchor {
                         pointer_x,
                         pointer_y,
                         workarea: monitor,
                     }),
-                }));
+                };
+                let cmd = match self.pending_show.take() {
+                    Some(PendingShow::OpenSettings) => UiCommand::OpenSettings(show),
+                    Some(PendingShow::Toggle) | None => UiCommand::Toggle(show),
+                };
+                self.notify(cmd);
             }
             PlatformEvent::BridgeConnected => self.connected = true,
             PlatformEvent::BridgeDisconnected => self.connected = false,
@@ -386,6 +434,7 @@ fn work(
         backend,
         connected: false,
         focus: None,
+        pending_show: None,
     };
     for event in rx {
         let result = match event {
@@ -413,12 +462,9 @@ fn work(
     Ok(())
 }
 pub fn run(headless: bool) -> Result<()> {
-    let config = Config::load_default()?;
+    let config = Config::load_default()?.sanitized();
     let options = UiOptions {
-        theme: config.theme,
-        body_width: config.popup_width,
-        body_height: config.popup_height,
-        start_paused: config.start_paused,
+        config: config.clone(),
     };
     let ui = if headless { None } else { Some(Ui::new()?) };
     let handle = ui.as_ref().map(Ui::handle);

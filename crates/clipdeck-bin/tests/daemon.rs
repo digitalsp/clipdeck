@@ -1,4 +1,5 @@
 use clipdeck_core::{
+    config::{Config, MIN_POPUP_WIDTH, Theme},
     model::FilterKind,
     protocol::{
         self, BridgeToDaemon as Bridge, ClientToDaemon as Req, DaemonToBridge as Action,
@@ -172,5 +173,75 @@ fn capture_pin_paste_and_restart() -> Result<()> {
     assert_eq!(items[0].id, id);
     assert_eq!(items[0].use_count, 2);
     stop(&mut daemon, "-INT")?;
+    Ok(())
+}
+
+#[test]
+fn config_get_update_persists_across_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let config_path = root.join("config/clipdeck/config.toml");
+    let start = || -> Result<Daemon> {
+        Ok(Daemon(
+            Command::new(env!("CARGO_BIN_EXE_clipdeck"))
+                .args(["daemon", "--headless"])
+                .env("XDG_RUNTIME_DIR", root)
+                .env("XDG_CONFIG_HOME", root.join("config"))
+                .env("XDG_DATA_HOME", root.join("data"))
+                .env("XDG_CURRENT_DESKTOP", "GNOME")
+                .env("XDG_SESSION_TYPE", "wayland")
+                .env("WAYLAND_DISPLAY", "test")
+                .spawn()?,
+        ))
+    };
+    let stop = |daemon: &mut Daemon| -> Result<()> {
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &daemon.0.id().to_string()])
+                .status()?
+                .success()
+        );
+        assert!(daemon.0.wait()?.success());
+        Ok(())
+    };
+
+    let mut daemon = start()?;
+    // デーモンが待ち受けを始めるまで接続確認
+    let Reply::Config { config: initial } = request(root, Req::GetConfig)? else {
+        return Err("初期設定を取得できません".into());
+    };
+    assert_eq!(initial, Config::default());
+
+    let updated = Config {
+        max_history: 250,
+        max_item_size_mib: 16,
+        store_images: false,
+        start_paused: true,
+        clear_unpinned_on_boot: true,
+        theme: Theme::Light,
+        popup_width: 100, // MIN_POPUP_WIDTH へクランプされる
+        popup_height: 640,
+        excluded_apps: vec!["  1password  ".into(), "1password".into(), "".into()],
+        extra_terminals: vec![" wezterm ".into()],
+    };
+    let expected = updated.sanitized();
+    assert_eq!(expected.popup_width, MIN_POPUP_WIDTH);
+
+    let Reply::Config { config: returned } =
+        request(root, Req::UpdateConfig { config: updated })?
+    else {
+        return Err("設定更新の応答が不正です".into());
+    };
+    assert_eq!(returned, expected);
+    assert!(config_path.exists());
+    assert_eq!(Config::load(&config_path)?, expected);
+    stop(&mut daemon)?;
+
+    let mut daemon = start()?;
+    let Reply::Config { config: reloaded } = request(root, Req::GetConfig)? else {
+        return Err("再起動後の設定を取得できません".into());
+    };
+    assert_eq!(reloaded, expected);
+    stop(&mut daemon)?;
     Ok(())
 }

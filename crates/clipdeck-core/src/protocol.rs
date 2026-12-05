@@ -171,6 +171,11 @@ pub enum ClientToDaemon {
         paused: bool,
     },
     Status,
+    OpenSettings,
+    GetConfig,
+    UpdateConfig {
+        config: crate::config::Config,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -182,6 +187,7 @@ pub enum DaemonToClient {
     Cleared { removed: u64 },
     RecentExpressions { values: Vec<String> },
     Status(DaemonStatus),
+    Config { config: crate::config::Config },
     Ok,
     Error { message: String },
 }
@@ -467,6 +473,16 @@ mod tests {
             ClientToDaemon::ClearUnpinned,
             ClientToDaemon::SetPaused { paused: true },
             ClientToDaemon::Status,
+            ClientToDaemon::OpenSettings,
+            ClientToDaemon::GetConfig,
+            ClientToDaemon::UpdateConfig {
+                config: crate::config::Config {
+                    max_history: 200,
+                    theme: crate::config::Theme::Light,
+                    excluded_apps: vec!["keepassxc".into()],
+                    ..crate::config::Config::default()
+                },
+            },
         ] {
             round_trip(&msg);
         }
@@ -501,6 +517,13 @@ mod tests {
         });
         round_trip(&DaemonToClient::Error {
             message: "x".into(),
+        });
+        round_trip(&DaemonToClient::Config {
+            config: crate::config::Config {
+                popup_width: 480,
+                extra_terminals: vec!["wezterm".into()],
+                ..crate::config::Config::default()
+            },
         });
     }
 

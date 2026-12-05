@@ -2,6 +2,7 @@
 //!
 //! winit に依存しない形で持ち、キー操作やクリックの結果を [`Effect`] の列として返す
 
+use clipdeck_core::config::{Config, Theme};
 use clipdeck_core::expressions::{self, ExpressionEntry};
 use clipdeck_core::model::{ClipId, ClipSummary, ExpressionKind, FilterKind, TabKind};
 
@@ -41,9 +42,81 @@ pub struct Mods {
     pub alt: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumericSetting {
+    MaxHistory,
+    MaxItemSizeMib,
+    PopupWidth,
+    PopupHeight,
+}
+
+impl NumericSetting {
+    pub const fn step(self) -> i32 {
+        match self {
+            Self::MaxHistory => 50,
+            Self::MaxItemSizeMib => 4,
+            Self::PopupWidth | Self::PopupHeight => 20,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoolSetting {
+    StoreImages,
+    StartPaused,
+    ClearUnpinnedOnBoot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsField {
+    ExcludedApp,
+    ExtraTerminal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SettingsState {
+    pub active_input: Option<SettingsField>,
+    pub excluded_draft: String,
+    pub terminal_draft: String,
+    pub confirm_reset: bool,
+}
+
+impl SettingsState {
+    pub fn draft(&self, field: SettingsField) -> &str {
+        match field {
+            SettingsField::ExcludedApp => &self.excluded_draft,
+            SettingsField::ExtraTerminal => &self.terminal_draft,
+        }
+    }
+
+    pub fn draft_mut(&mut self, field: SettingsField) -> &mut String {
+        match field {
+            SettingsField::ExcludedApp => &mut self.excluded_draft,
+            SettingsField::ExtraTerminal => &mut self.terminal_draft,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    #[default]
+    Browser,
+    Settings(SettingsState),
+}
+
 /// クリック・ホバーの対象
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
+    WindowDrag,
+    OpenSettings,
+    SettingsBack,
+    SettingsTheme(Theme),
+    SettingsStep { field: NumericSetting, delta: i32 },
+    SettingsToggle(BoolSetting),
+    SettingsInput(SettingsField),
+    SettingsAddChip(SettingsField),
+    SettingsRemoveChip { field: SettingsField, index: usize },
+    SettingsReset,
     Tab(TabKind),
     Pause,
     ClearAll,
@@ -158,6 +231,9 @@ pub struct UiState {
     pub body_w: f32,
     pub body_h: f32,
     pub margin: f32,
+    pub mode: ViewMode,
+    pub config: Config,
+    pub settings_height: f32,
     pub tab: TabKind,
     pub filter: FilterKind,
     pub query: String,
@@ -186,11 +262,32 @@ const fn recent_slot(kind: ExpressionKind) -> usize {
 }
 
 impl UiState {
+    pub fn new_with_config(config: Config, margin: f32) -> Self {
+        let config = config.sanitized();
+        let mut state = Self::new(
+            config.popup_width as f32,
+            config.popup_height as f32,
+            margin,
+            config.start_paused,
+        );
+        state.config = config;
+        state
+    }
+
     pub fn new(body_w: f32, body_h: f32, margin: f32, paused: bool) -> Self {
         Self {
             body_w,
             body_h,
             margin,
+            mode: ViewMode::Browser,
+            config: Config {
+                popup_width: body_w.round().max(1.0) as u32,
+                popup_height: body_h.round().max(1.0) as u32,
+                start_paused: paused,
+                ..Config::default()
+            }
+            .sanitized(),
+            settings_height: 0.0,
             tab: TabKind::History,
             filter: FilterKind::All,
             query: String::new(),
@@ -211,7 +308,25 @@ impl UiState {
     }
 
     pub fn frame(&self) -> Frame {
-        Frame::new(self.body_w, self.body_h, self.margin, self.tab)
+        match &self.mode {
+            ViewMode::Browser => Frame::new(self.body_w, self.body_h, self.margin, self.tab),
+            ViewMode::Settings(_) => Frame::new_settings(self.body_w, self.body_h, self.margin),
+        }
+    }
+
+    pub fn is_settings(&self) -> bool {
+        matches!(self.mode, ViewMode::Settings(_))
+    }
+
+    pub fn settings(&self) -> Option<&SettingsState> {
+        match &self.mode {
+            ViewMode::Settings(st) => Some(st),
+            ViewMode::Browser => None,
+        }
+    }
+
+    pub fn settings_active_input(&self) -> Option<SettingsField> {
+        self.settings().and_then(|st| st.active_input)
     }
 
     pub fn expression_kind(&self) -> Option<ExpressionKind> {
@@ -232,10 +347,10 @@ impl UiState {
     }
 
     pub fn content_height(&self) -> f32 {
-        let body = if self.is_list_tab() {
-            self.items_height
-        } else {
-            self.grid.height
+        let body = match &self.mode {
+            ViewMode::Settings(_) => self.settings_height,
+            ViewMode::Browser if self.is_list_tab() => self.items_height,
+            ViewMode::Browser => self.grid.height,
         };
         body + CONTENT_TAIL
     }
@@ -250,6 +365,7 @@ impl UiState {
 
     /// 表示のたびに検索・選択・スクロールを初期化し、最新の一覧を要求する
     pub fn on_show(&mut self) -> Vec<Effect> {
+        self.mode = ViewMode::Browser;
         if self.tab != TabKind::History || self.filter != FilterKind::All || !self.query.is_empty()
         {
             self.items.clear();
@@ -264,6 +380,106 @@ impl UiState {
         self.confirm_clear = false;
         self.hover = None;
         vec![self.request_list()]
+    }
+
+    pub fn open_settings(&mut self) {
+        self.mode = ViewMode::Settings(SettingsState::default());
+        self.preedit = None;
+        self.scroll.reset();
+        self.confirm_clear = false;
+        self.hover = None;
+    }
+
+    pub fn on_show_settings(&mut self) {
+        self.open_settings();
+    }
+
+    pub fn close_settings(&mut self) -> Vec<Effect> {
+        self.mode = ViewMode::Browser;
+        self.preedit = None;
+        self.scroll.reset();
+        self.hover = None;
+        self.relayout_items();
+        if self.is_list_tab() {
+            vec![self.request_list()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn on_config_updated(&mut self, config: Config) {
+        let config = config.sanitized();
+        let width_changed = (self.body_w - config.popup_width as f32).abs() > f32::EPSILON;
+        self.body_w = config.popup_width as f32;
+        self.body_h = config.popup_height as f32;
+        self.config = config;
+        if width_changed {
+            self.relayout_items();
+        }
+        let max = self.max_scroll();
+        self.scroll.clamp(max);
+    }
+
+    fn commit_config(&mut self) -> Vec<Effect> {
+        self.config = self.config.sanitized();
+        self.body_w = self.config.popup_width as f32;
+        self.body_h = self.config.popup_height as f32;
+        self.relayout_items();
+        vec![Effect::Request(UiRequest::UpdateConfig(self.config.clone()))]
+    }
+
+    fn settings_list(&self, field: SettingsField) -> &[String] {
+        match field {
+            SettingsField::ExcludedApp => &self.config.excluded_apps,
+            SettingsField::ExtraTerminal => &self.config.extra_terminals,
+        }
+    }
+
+    fn settings_list_mut(&mut self, field: SettingsField) -> &mut Vec<String> {
+        match field {
+            SettingsField::ExcludedApp => &mut self.config.excluded_apps,
+            SettingsField::ExtraTerminal => &mut self.config.extra_terminals,
+        }
+    }
+
+    fn add_settings_chip(&mut self, field: SettingsField) -> Vec<Effect> {
+        let trimmed = match &mut self.mode {
+            ViewMode::Settings(st) => {
+                let draft = st.draft_mut(field);
+                let trimmed = draft.trim().to_owned();
+                draft.clear();
+                trimmed
+            }
+            ViewMode::Browser => return Vec::new(),
+        };
+        if trimmed.is_empty() || self.settings_list(field).iter().any(|s| s == &trimmed) {
+            return Vec::new();
+        }
+        self.settings_list_mut(field).push(trimmed);
+        self.commit_config()
+    }
+
+    fn step_numeric_setting(&mut self, field: NumericSetting, delta: i32) -> Vec<Effect> {
+        let step = i64::from(delta).saturating_mul(i64::from(field.step()));
+        let target = match field {
+            NumericSetting::MaxHistory => &mut self.config.max_history,
+            NumericSetting::MaxItemSizeMib => &mut self.config.max_item_size_mib,
+            NumericSetting::PopupWidth => &mut self.config.popup_width,
+            NumericSetting::PopupHeight => &mut self.config.popup_height,
+        };
+        let next = (i64::from(*target) + step).clamp(0, i64::from(u32::MAX)) as u32;
+        *target = next;
+        self.commit_config()
+    }
+
+    fn toggle_bool_setting(&mut self, field: BoolSetting) -> Vec<Effect> {
+        let target = match field {
+            BoolSetting::StoreImages => &mut self.config.store_images,
+            BoolSetting::StartPaused => &mut self.config.start_paused,
+            BoolSetting::ClearUnpinnedOnBoot => &mut self.config.clear_unpinned_on_boot,
+        };
+        *target = !*target;
+        self.commit_config()
     }
 
     /// 現在の検索条件で一覧を要求する
@@ -397,6 +613,13 @@ impl UiState {
         if text.is_empty() {
             return Vec::new();
         }
+        if let ViewMode::Settings(st) = &mut self.mode {
+            st.confirm_reset = false;
+            if let Some(field) = st.active_input {
+                st.draft_mut(field).push_str(&text);
+            }
+            return Vec::new();
+        }
         self.confirm_clear = false;
         self.query.push_str(&text);
         self.on_query_changed()
@@ -488,6 +711,35 @@ impl UiState {
             // 変換中のキーは IME が使う
             return Vec::new();
         }
+        if let ViewMode::Settings(st) = &mut self.mode {
+            st.confirm_reset = false;
+            if let Some(field) = st.active_input {
+                return match key {
+                    Key::Backspace => {
+                        st.draft_mut(field).pop();
+                        Vec::new()
+                    }
+                    Key::Enter => self.add_settings_chip(field),
+                    Key::Escape => {
+                        st.active_input = None;
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                };
+            }
+            return match key {
+                Key::Escape => self.close_settings(),
+                Key::Up => {
+                    self.scroll_lines(1.0);
+                    Vec::new()
+                }
+                Key::Down => {
+                    self.scroll_lines(-1.0);
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+        }
         if key != Key::Tab || mods.ctrl {
             // タブ切替以外の操作で削除の確認を取り消す
             self.confirm_clear = false;
@@ -564,7 +816,54 @@ impl UiState {
         if target != HitTarget::ClearAll {
             self.confirm_clear = false;
         }
+        if let ViewMode::Settings(st) = &mut self.mode {
+            if target != HitTarget::SettingsReset {
+                st.confirm_reset = false;
+            }
+            return match target {
+                HitTarget::WindowDrag => Vec::new(),
+                HitTarget::SettingsBack => self.close_settings(),
+                HitTarget::SettingsTheme(theme) => {
+                    self.config.theme = theme;
+                    self.commit_config()
+                }
+                HitTarget::SettingsStep { field, delta } => self.step_numeric_setting(field, delta),
+                HitTarget::SettingsToggle(field) => self.toggle_bool_setting(field),
+                HitTarget::SettingsInput(field) => {
+                    st.active_input = Some(field);
+                    self.preedit = None;
+                    Vec::new()
+                }
+                HitTarget::SettingsAddChip(field) => self.add_settings_chip(field),
+                HitTarget::SettingsRemoveChip { field, index } => {
+                    let list = self.settings_list_mut(field);
+                    if index < list.len() {
+                        list.remove(index);
+                        self.commit_config()
+                    } else {
+                        Vec::new()
+                    }
+                }
+                HitTarget::SettingsReset => {
+                    if !st.confirm_reset {
+                        st.confirm_reset = true;
+                        Vec::new()
+                    } else {
+                        st.confirm_reset = false;
+                        st.active_input = None;
+                        self.config = Config::default();
+                        self.commit_config()
+                    }
+                }
+                _ => Vec::new(),
+            };
+        }
         match target {
+            HitTarget::WindowDrag => Vec::new(),
+            HitTarget::OpenSettings => {
+                self.open_settings();
+                Vec::new()
+            }
             HitTarget::Tab(tab) => self.set_tab(tab),
             HitTarget::Filter(filter) => self.set_filter(filter),
             HitTarget::Pause => {
@@ -577,6 +876,14 @@ impl UiState {
             HitTarget::ItemPlain(i) => self.activate(i, true, false),
             HitTarget::ItemPin(i) => self.toggle_pin(i),
             HitTarget::ItemDelete(i) => self.delete(i),
+            HitTarget::SettingsBack
+            | HitTarget::SettingsTheme(_)
+            | HitTarget::SettingsStep { .. }
+            | HitTarget::SettingsToggle(_)
+            | HitTarget::SettingsInput(_)
+            | HitTarget::SettingsAddChip(_)
+            | HitTarget::SettingsRemoveChip { .. }
+            | HitTarget::SettingsReset => Vec::new(),
         }
     }
 
@@ -1032,5 +1339,126 @@ mod tests {
         state.on_items(id, vec![item(9, false), item(1, false), item(2, true)]);
         assert_eq!(state.selected, 2);
         assert_eq!(state.selected_id(), Some(ClipId(2)));
+    }
+
+    #[test]
+    fn settings_updates_config_and_resizes_immediately() {
+        let mut state = UiState::new_with_config(Config::default(), 12.0);
+        state.click(HitTarget::OpenSettings);
+        assert!(state.is_settings());
+        assert!(state.frame().filter.is_none());
+
+        let effects = state.click(HitTarget::SettingsTheme(Theme::Light));
+        assert_eq!(state.config.theme, Theme::Light);
+        assert!(matches!(
+            requests(&effects)[..],
+            [UiRequest::UpdateConfig(cfg)] if cfg.theme == Theme::Light
+        ));
+
+        let effects = state.click(HitTarget::SettingsStep {
+            field: NumericSetting::PopupWidth,
+            delta: 1,
+        });
+        assert_eq!(state.config.popup_width, 440);
+        assert_eq!(state.body_w, 440.0);
+        assert!(matches!(
+            requests(&effects)[..],
+            [UiRequest::UpdateConfig(cfg)] if cfg.popup_width == 440
+        ));
+
+        state.click(HitTarget::SettingsStep {
+            field: NumericSetting::MaxHistory,
+            delta: -1,
+        });
+        assert_eq!(state.config.max_history, 450);
+
+        state.click(HitTarget::SettingsStep {
+            field: NumericSetting::MaxItemSizeMib,
+            delta: 1,
+        });
+        assert_eq!(state.config.max_item_size_mib, 36);
+
+        state.click(HitTarget::SettingsToggle(BoolSetting::StoreImages));
+        assert!(!state.config.store_images);
+    }
+
+    #[test]
+    fn settings_app_chip_input_and_escape_flow() {
+        let mut state = UiState::new_with_config(Config::default(), 0.0);
+        state.on_show_settings();
+        state.settings_height = 800.0;
+        assert!(state.is_settings());
+
+        // 入力欄が未選択のときは Up/Down でスクロール、Escape で閉じる
+        state.key(Key::Down, NONE);
+        assert!(state.scroll.target > 0.0);
+
+        state.click(HitTarget::SettingsInput(SettingsField::ExcludedApp));
+        state.insert_text("  1password ");
+        assert_eq!(state.settings().unwrap().excluded_draft, "  1password ");
+        state.insert_text("x");
+        state.key(Key::Backspace, NONE);
+
+        let effects = state.key(Key::Enter, NONE);
+        assert_eq!(state.config.excluded_apps, vec!["1password"]);
+        assert!(state.settings().unwrap().excluded_draft.is_empty());
+        assert!(matches!(
+            requests(&effects)[..],
+            [UiRequest::UpdateConfig(cfg)] if cfg.excluded_apps == vec!["1password"]
+        ));
+
+        // 重複追加は無視する
+        state.insert_text("1password");
+        assert!(state.key(Key::Enter, NONE).is_empty());
+
+        // ボタンで追加・削除できる
+        state.click(HitTarget::SettingsInput(SettingsField::ExtraTerminal));
+        state.insert_text("wezterm");
+        let effects = state.click(HitTarget::SettingsAddChip(SettingsField::ExtraTerminal));
+        assert_eq!(state.config.extra_terminals, vec!["wezterm"]);
+        assert_eq!(requests(&effects).len(), 1);
+
+        let effects = state.click(HitTarget::SettingsRemoveChip {
+            field: SettingsField::ExcludedApp,
+            index: 0,
+        });
+        assert!(state.config.excluded_apps.is_empty());
+        assert_eq!(requests(&effects).len(), 1);
+
+        // 入力中は 1 回目の Escape でフォーカス解除、2 回目で設定を閉じる
+        state.key(Key::Escape, NONE);
+        assert!(state.is_settings());
+        assert!(state.settings_active_input().is_none());
+        let effects = state.key(Key::Escape, NONE);
+        assert!(!state.is_settings());
+        assert_eq!(requests(&effects).len(), 1);
+    }
+
+    #[test]
+    fn settings_reset_requires_confirmation() {
+        let mut state = UiState::new_with_config(
+            Config {
+                max_history: 200,
+                theme: Theme::Dark,
+                ..Config::default()
+            },
+            0.0,
+        );
+        state.open_settings();
+        assert!(state.click(HitTarget::SettingsReset).is_empty());
+        assert!(state.settings().unwrap().confirm_reset);
+
+        // 別操作で確認状態が解除される
+        state.click(HitTarget::SettingsToggle(BoolSetting::StoreImages));
+        assert!(!state.settings().unwrap().confirm_reset);
+
+        assert!(state.click(HitTarget::SettingsReset).is_empty());
+        let effects = state.click(HitTarget::SettingsReset);
+        assert_eq!(state.config, Config::default());
+        assert!(!state.settings().unwrap().confirm_reset);
+        assert!(matches!(
+            requests(&effects)[..],
+            [UiRequest::UpdateConfig(cfg)] if *cfg == Config::default()
+        ));
     }
 }

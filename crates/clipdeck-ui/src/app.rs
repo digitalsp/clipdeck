@@ -1,12 +1,13 @@
 use crate::{
     ShowRequest, UiCommand, UiOptions, UiRequest,
-    geometry::{PAD, SHADOW_MARGIN},
+    geometry::{PAD, Rect, SHADOW_MARGIN},
     render::{self, Targets},
     state::{Effect, HitTarget, Key, Mods, UiState},
     text::TextEngine,
     theme,
     thumbs::ThumbnailCache,
 };
+use clipdeck_core::config::{Config, Theme};
 use softbuffer::{Context, Surface};
 use std::{
     num::NonZeroU32,
@@ -25,7 +26,7 @@ use winit::{
         wayland::WindowAttributesExtWayland,
         x11::{ActiveEventLoopExtX11, WindowAttributesExtX11},
     },
-    window::{Window, WindowId},
+    window::{CursorIcon, Icon, Window, WindowId},
 };
 
 #[derive(Debug)]
@@ -44,6 +45,9 @@ struct Popup {
     pointer: Option<(f32, f32)>,
     pressed: Option<HitTarget>,
     drag: Option<f32>,
+    drag_started: Option<Instant>,
+    cursor: CursorIcon,
+    ime_rect: Option<Rect>,
     wheel: Option<(Instant, f32)>,
 }
 pub struct App {
@@ -54,53 +58,86 @@ pub struct App {
     font: TextEngine,
     thumbs: ThumbnailCache,
     dark: bool,
+    system_dark: Option<bool>,
     monitor: Option<theme::ThemeMonitor>,
+    proxy: EventLoopProxy<UiCommand>,
     requests: Box<dyn FnMut(UiRequest)>,
     mods: Mods,
+    window_icon: Option<Icon>,
 }
+
+fn load_window_icon() -> Option<Icon> {
+    let bytes = include_bytes!("../../../assets/icons/clipdeck-64.png");
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+
+fn is_gnome_desktop() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .to_lowercase()
+        .contains("gnome")
+}
+
+fn cursor_for_target(hit: Option<HitTarget>) -> CursorIcon {
+    match hit {
+        Some(HitTarget::WindowDrag) => CursorIcon::Grab,
+        Some(HitTarget::SettingsInput(_)) => CursorIcon::Text,
+        Some(_) => CursorIcon::Pointer,
+        None => CursorIcon::Default,
+    }
+}
+
 impl App {
     pub fn new(
         options: UiOptions,
         requests: Box<dyn FnMut(UiRequest)>,
         proxy: EventLoopProxy<UiCommand>,
     ) -> Self {
-        let dark = theme::resolve_dark(options.theme, None);
-        let monitor = (options.theme == clipdeck_core::config::Theme::System
-            && std::env::var("XDG_CURRENT_DESKTOP")
-                .unwrap_or_default()
-                .to_lowercase()
-                .contains("gnome"))
-        .then(|| theme::ThemeMonitor::start(proxy.clone()))
-        .flatten();
+        let config = options.config.sanitized();
+        let dark = theme::resolve_dark(config.theme, None);
+        let monitor = (config.theme == Theme::System && is_gnome_desktop())
+            .then(|| theme::ThemeMonitor::start(proxy.clone()))
+            .flatten();
         Self {
             popup: None,
             context: None,
-            state: UiState::new(
-                options.body_width as f32,
-                options.body_height as f32,
-                SHADOW_MARGIN,
-                options.start_paused,
-            ),
-            options,
+            state: UiState::new_with_config(config.clone(), SHADOW_MARGIN),
+            options: UiOptions { config },
             font: TextEngine::new(),
-            thumbs: ThumbnailCache::new(proxy),
+            thumbs: ThumbnailCache::new(proxy.clone()),
             dark,
+            system_dark: None,
             monitor,
+            proxy,
             requests,
             mods: Mods::default(),
+            window_icon: load_window_icon(),
         }
     }
     fn show(
         &mut self,
         el: &ActiveEventLoop,
         req: ShowRequest,
+        open_settings: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if self.popup.is_some() {
+            if open_settings {
+                self.state.open_settings();
+            }
             return Ok(());
+        }
+        if open_settings {
+            self.state.on_show_settings();
+        } else {
+            let effects = self.state.on_show();
+            self.apply(effects);
         }
         let f = self.state.frame();
         let mut attrs = Window::default_attributes()
             .with_title("ClipDeck")
+            .with_window_icon(self.window_icon.clone())
             .with_inner_size(LogicalSize::new(f.window_w, f.window_h))
             .with_transparent(true)
             .with_decorations(false)
@@ -133,9 +170,10 @@ impl App {
         }
         let window = Arc::new(el.create_window(attrs)?);
         window.set_ime_allowed(true);
+        let ime_rect = Rect::new(f.search.x + PAD + 32., f.search.y + 5., 2., 28.);
         window.set_ime_cursor_area(
-            LogicalPosition::new(f.search.x + PAD + 32., f.search.y + 5.),
-            LogicalSize::new(2., 28.),
+            LogicalPosition::new(ime_rect.x, ime_rect.y),
+            LogicalSize::new(ime_rect.w, ime_rect.h),
         );
         let context = match &self.context {
             Some(context) => context,
@@ -156,11 +194,12 @@ impl App {
             pointer: None,
             pressed: None,
             drag: None,
+            drag_started: None,
+            cursor: CursorIcon::Default,
+            ime_rect: Some(ime_rect),
             wheel: None,
         });
         self.mods = Mods::default();
-        let effects = self.state.on_show();
-        self.apply(effects);
         self.redraw()
     }
     fn hide(&mut self, restore_focus: bool) {
@@ -169,15 +208,53 @@ impl App {
             (self.requests)(UiRequest::Closed { restore_focus });
         }
     }
+    fn apply_config(&mut self, config: Config) {
+        let config = config.sanitized();
+        self.options.config = config.clone();
+        match config.theme {
+            Theme::System => {
+                if self.monitor.is_none() && is_gnome_desktop() {
+                    self.monitor = theme::ThemeMonitor::start(self.proxy.clone());
+                }
+            }
+            Theme::Light | Theme::Dark => {
+                self.monitor = None;
+            }
+        }
+        self.dark = theme::resolve_dark(config.theme, self.system_dark);
+        self.state.on_config_updated(config);
+        if let Some(p) = &self.popup {
+            let f = self.state.frame();
+            let _ = p
+                .window
+                .request_inner_size(LogicalSize::new(f.window_w, f.window_h));
+        }
+    }
     fn apply(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
                 Effect::Hide { restore_focus } => self.hide(restore_focus),
-                Effect::Request(req) => (self.requests)(req),
+                Effect::Request(req) => {
+                    if let UiRequest::UpdateConfig(cfg) = &req {
+                        self.apply_config(cfg.clone());
+                    }
+                    (self.requests)(req);
+                }
             }
         }
     }
     fn redraw(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        if self.state.is_settings() {
+            if let Some(p) = &self.popup {
+                let f = self.state.frame();
+                self.state.settings_height = render::measure_settings_height(
+                    &self.state.config,
+                    f.content.w,
+                    &mut self.font,
+                    p.window.scale_factor() as f32,
+                );
+            }
+        }
         let Some(p) = &mut self.popup else {
             return Ok(());
         };
@@ -218,6 +295,28 @@ impl App {
         let hover = p.pointer.and_then(|(x, y)| p.targets.hit(x, y));
         let hover_changed = hover != self.state.hover;
         self.state.hover = hover;
+        let cursor = cursor_for_target(hover);
+        if cursor != p.cursor {
+            p.cursor = cursor;
+            p.window.set_cursor(cursor);
+        }
+        let next_ime = if self.state.settings_active_input().is_some() {
+            p.targets.active_input_rect
+        } else if self.state.is_settings() {
+            None
+        } else {
+            let f = self.state.frame();
+            Some(Rect::new(f.search.x + PAD + 32., f.search.y + 5., 2., 28.))
+        };
+        if next_ime != p.ime_rect {
+            p.ime_rect = next_ime;
+            if let Some(r) = next_ime {
+                p.window.set_ime_cursor_area(
+                    LogicalPosition::new(r.x, r.y),
+                    LogicalSize::new(r.w.max(2.), r.h.max(20.)),
+                );
+            }
+        }
         let translucent = p.surface.alpha_mode().is_premultiplied();
         let fade = (p.opened.elapsed().as_secs_f32() / 0.075).min(1.);
         let opacity = (224. + fade * 31.).round() as u16;
@@ -282,8 +381,13 @@ impl ApplicationHandler<UiCommand> for App {
             }
             UiCommand::Toggle(_) if self.popup.is_some() => self.hide(true),
             UiCommand::Toggle(req) | UiCommand::Show(req) => {
-                if let Err(e) = self.show(el, req) {
+                if let Err(e) = self.show(el, req, false) {
                     eprintln!("ポップアップを開けません: {e}");
+                }
+            }
+            UiCommand::OpenSettings(req) => {
+                if let Err(e) = self.show(el, req, true) {
+                    eprintln!("設定画面を開けません: {e}");
                 }
             }
             UiCommand::Hide => self.hide(true),
@@ -293,7 +397,7 @@ impl ApplicationHandler<UiCommand> for App {
                 }
             }
             UiCommand::RefreshItems => {
-                if self.popup.is_some() && self.state.is_list_tab() {
+                if self.popup.is_some() && !self.state.is_settings() && self.state.is_list_tab() {
                     let req = self.state.request_list();
                     self.apply(vec![req]);
                 } else if self.popup.is_none() {
@@ -303,9 +407,11 @@ impl ApplicationHandler<UiCommand> for App {
             }
             UiCommand::RecentExpressions { kind, values } => self.state.on_recent(kind, values),
             UiCommand::Internal(crate::InternalEvent(Internal::SystemTheme(dark))) => {
-                self.dark = dark
+                self.system_dark = Some(dark);
+                self.dark = theme::resolve_dark(self.options.config.theme, self.system_dark);
             }
             UiCommand::Paused(value) => self.state.paused = value,
+            UiCommand::ConfigUpdated(cfg) => self.apply_config(cfg),
             UiCommand::Internal(crate::InternalEvent(Internal::Thumbnail(path, image))) => {
                 self.thumbs.complete(path, image)
             }
@@ -328,7 +434,11 @@ impl ApplicationHandler<UiCommand> for App {
                 }
                 return;
             }
-            WindowEvent::Focused(false) if p.opened.elapsed() >= Duration::from_millis(120) => {
+            WindowEvent::Focused(false)
+                if p.opened.elapsed() >= Duration::from_millis(120)
+                    && p.drag_started
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(150)) =>
+            {
                 self.hide(false);
                 return;
             }
@@ -337,8 +447,8 @@ impl ApplicationHandler<UiCommand> for App {
                 return;
             }
             WindowEvent::ThemeChanged(t) if self.monitor.is_none() => {
-                self.dark =
-                    theme::resolve_dark(self.options.theme, Some(t == winit::window::Theme::Dark))
+                self.system_dark = Some(t == winit::window::Theme::Dark);
+                self.dark = theme::resolve_dark(self.options.config.theme, self.system_dark);
             }
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();
@@ -394,8 +504,13 @@ impl ApplicationHandler<UiCommand> for App {
             WindowEvent::CursorLeft { .. } => {
                 p.pointer = None;
                 self.state.hover = None;
+                if p.cursor != CursorIcon::Default {
+                    p.cursor = CursorIcon::Default;
+                    p.window.set_cursor(CursorIcon::Default);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                p.drag_started = None;
                 let pos = position.to_logical::<f32>(p.window.scale_factor());
                 p.pointer = Some((pos.x, pos.y));
                 if let Some((grab, r)) = p.drag.zip(p.targets.scrollbar) {
@@ -407,6 +522,11 @@ impl ApplicationHandler<UiCommand> for App {
                     self.state.scroll.target = self.state.scroll.offset;
                 } else {
                     let h = p.targets.hit(pos.x, pos.y);
+                    let cursor = cursor_for_target(h);
+                    if cursor != p.cursor {
+                        p.cursor = cursor;
+                        p.window.set_cursor(cursor);
+                    }
                     if h == self.state.hover {
                         return;
                     }
@@ -420,15 +540,25 @@ impl ApplicationHandler<UiCommand> for App {
             } => {
                 let target = p.pointer.and_then(|(x, y)| p.targets.hit(x, y));
                 if state == ElementState::Pressed {
+                    if target == Some(HitTarget::WindowDrag) {
+                        let _ = p.window.drag_window();
+                        p.pressed = None;
+                        p.drag = None;
+                        p.drag_started = Some(Instant::now());
+                        return;
+                    }
                     p.pressed = target;
                     if let Some(((x, y), r)) = p.pointer.zip(p.targets.scrollbar) {
                         if r.inset(-2., 0.).contains(x, y) {
                             p.drag = Some(y - r.y);
                         }
                     }
-                } else if p.drag.take().is_none() && target == p.pressed.take() {
-                    if let Some(hit) = target {
-                        effects = self.state.click(hit);
+                } else {
+                    p.drag_started = None;
+                    if p.drag.take().is_none() && target == p.pressed.take() {
+                        if let Some(hit) = target {
+                            effects = self.state.click(hit);
+                        }
                     }
                 }
             }
@@ -459,5 +589,15 @@ impl ApplicationHandler<UiCommand> for App {
         if let Some(p) = &self.popup {
             p.window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_window_icon_decodes() {
+        assert!(load_window_icon().is_some());
     }
 }

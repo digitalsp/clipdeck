@@ -8,7 +8,7 @@ use clipdeck_core::{
 use clipdeck_platform::DesktopEnv;
 use std::{env, io::BufReader, os::unix::net::UnixStream, process::Command};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const USAGE: &str = "clipdeck daemon [--headless] | toggle | list [--query 文字列] [--pinned] [--limit 件数] | paste ID [--plain] [--copy-only] [--trim] | clear | pause | resume | status | doctor | render-demo 出力.png";
+const USAGE: &str = "clipdeck daemon [--headless] | toggle | settings | list [--query 文字列] [--pinned] [--limit 件数] | paste ID [--plain] [--copy-only] [--trim] | clear | pause | resume | status | doctor | render-demo 出力.png [--settings]";
 
 fn request(r: &Request) -> Result<Reply> {
     let mut socket = UnixStream::connect(protocol::daemon_socket_path())?;
@@ -23,6 +23,7 @@ fn parse(cmd: &str, args: &[String]) -> Result<Request> {
     let mut args = args.iter().map(String::as_str);
     let r = match cmd {
         "toggle" => Request::Toggle,
+        "settings" => Request::OpenSettings,
         "clear" => Request::ClearUnpinned,
         "pause" | "resume" => Request::SetPaused {
             paused: cmd == "pause",
@@ -179,6 +180,14 @@ fn demo(args: &[String]) -> Result<()> {
             "--light" => scene.light = true,
             "--paused" => scene.paused = true,
             "--confirm-clear" => scene.confirm_clear = true,
+            "--settings" => {
+                scene.settings = true;
+                scene.config = Some(clipdeck_core::config::Config {
+                    excluded_apps: vec!["org.keepassxc.KeePassXC".into(), "1Password".into()],
+                    extra_terminals: vec!["kitty".into(), "wezterm".into()],
+                    ..clipdeck_core::config::Config::default()
+                });
+            }
             "--empty" => empty = true,
             "--query" => scene.query = iter.next().ok_or("検索文字列を指定してください")?.into(),
             "--scale" => scale = iter.next().ok_or("倍率を指定してください")?.parse()?,

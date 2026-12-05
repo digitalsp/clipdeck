@@ -19,7 +19,7 @@ mod theme;
 mod thumbs;
 mod util;
 
-use clipdeck_core::config::Theme;
+use clipdeck_core::config::Config;
 use clipdeck_core::model::{ClipId, ClipSummary, ExpressionKind, FilterKind};
 use clipdeck_core::protocol::MonitorRect;
 use winit::event_loop::{EventLoop, EventLoopProxy};
@@ -61,6 +61,7 @@ pub struct Anchor {
 pub enum UiCommand {
     Show(ShowRequest),
     Toggle(ShowRequest),
+    OpenSettings(ShowRequest),
     /// 貼り付けずに閉じる（直前のウィンドウへフォーカスを戻す）
     Hide,
     /// 履歴が変わったので、表示中なら一覧を取り直す
@@ -76,6 +77,7 @@ pub enum UiCommand {
         values: Vec<String>,
     },
     Paused(bool),
+    ConfigUpdated(Config),
     Quit,
     #[doc(hidden)]
     Internal(InternalEvent),
@@ -114,6 +116,7 @@ pub enum UiRequest {
     Delete(ClipId),
     ClearUnpinned,
     SetPaused(bool),
+    UpdateConfig(Config),
     /// 貼り付け以外の理由でポップアップを閉じた
     Closed {
         restore_focus: bool,
@@ -121,24 +124,9 @@ pub enum UiRequest {
 }
 
 /// 起動時に決まる UI の設定
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UiOptions {
-    pub theme: Theme,
-    /// 本体の論理サイズ（影の余白を除く）
-    pub body_width: u32,
-    pub body_height: u32,
-    pub start_paused: bool,
-}
-
-impl Default for UiOptions {
-    fn default() -> Self {
-        Self {
-            theme: Theme::System,
-            body_width: geometry::DEFAULT_BODY_W as u32,
-            body_height: geometry::DEFAULT_BODY_H as u32,
-            start_paused: false,
-        }
-    }
+    pub config: Config,
 }
 
 /// 別スレッドから UI へ通知を送るためのハンドル
