@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=ClipDeck
+GenericName=Clipboard History
+Comment=Linuxデスクトップ向けのクリップボード履歴アプリ
+Exec=@CLIPDECK_BIN@ settings
+Icon=clipdeck
+Terminal=false
+Categories=Utility;
+Keywords=clipboard;history;emoji;paste;クリップボード;履歴;
+StartupWMClass=clipdeck
+Actions=toggle;
+
+[Desktop Action toggle]
+Name=履歴を開く
+Exec=@CLIPDECK_BIN@ toggle

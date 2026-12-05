@@ -9,7 +9,8 @@ esac
 if (( $# > 1 )); then exit 2; fi
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 uuid=clipdeck@clipdeck.dev
-ext="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$uuid"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+ext="$data/gnome-shell/extensions/$uuid"
 config="${XDG_CONFIG_HOME:-$HOME/.config}"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/clipdeck"
 if [[ -e "$config/systemd/user/clipdeck.service" ]]; then
@@ -37,6 +38,12 @@ if [[ -f "$state/toggle-message-tray.json" ]]; then
     rmdir --ignore-fail-on-non-empty "$state"
 fi
 rm -f -- "$HOME/.local/bin/clipdeck"
+rm -f -- "$data/icons/hicolor/scalable/apps/clipdeck.svg" "$data/applications/clipdeck.desktop"
+for sz in 48 64 128 256 512; do
+    rm -f -- "$data/icons/hicolor/${sz}x${sz}/apps/clipdeck.png"
+done
+gtk-update-icon-cache -f -t "$data/icons/hicolor" 2>/dev/null || true
+update-desktop-database "$data/applications" 2>/dev/null || true
 if [[ $purge == true ]]; then
-    rm -rf -- "${XDG_DATA_HOME:-$HOME/.local/share}/clipdeck" "$config/clipdeck"
+    rm -rf -- "$data/clipdeck" "$config/clipdeck"
 fi

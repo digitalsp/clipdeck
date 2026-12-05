@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- 背景スクワークル -->
+    <linearGradient id="bgGrad" x1="24" y1="24" x2="488" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#151928" />
+      <stop offset="100%" stop-color="#20273D" />
+    </linearGradient>
+
+    <!-- 背景中央の微細なアンビエントグロー -->
+    <radialGradient id="ambientGlow" cx="256" cy="210" r="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.16" />
+      <stop offset="70%" stop-color="#3B82F6" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 最前面カードサーフェス -->
+    <linearGradient id="frontCardGrad" x1="112" y1="118" x2="400" y2="376" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F4F7FF" />
+      <stop offset="100%" stop-color="#E3ECFF" />
+    </linearGradient>
+
+    <!-- ClipDeck アクセントブルー -->
+    <linearGradient id="accentGrad" x1="148" y1="176" x2="356" y2="176" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#6BA1FF" />
+    </linearGradient>
+
+    <!-- メタリック〜エレクトリックブルーのクリップ留め具 -->
+    <linearGradient id="clipGrad" x1="184" y1="76" x2="328" y2="144" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6BA1FF" />
+      <stop offset="55%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+
+    <!-- クリップ上部リング用グラデーション -->
+    <linearGradient id="clipRingGrad" x1="222" y1="76" x2="290" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8AB8FF" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+
+    <!-- カード用の柔らかい影 -->
+    <filter id="cardShadow" x="-12%" y="-12%" width="124%" height="132%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0A0D18" flood-opacity="0.45" />
+    </filter>
+
+    <filter id="clipShadow" x="-15%" y="-15%" width="130%" height="145%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.32" />
+    </filter>
+  </defs>
+
+  <!-- 外枠スクワークル -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)" />
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#ambientGlow)" />
+  <rect x="25.5" y="25.5" width="461" height="461" rx="106.5" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="3" />
+
+  <!-- 背面カード 3 (最奥) -->
+  <rect x="150" y="206" width="212" height="232" rx="24" fill="#283350" fill-opacity="0.96" stroke="rgba(255,255,255,0.13)" stroke-width="2" filter="url(#cardShadow)" />
+
+  <!-- 背面カード 2 (中間) -->
+  <rect x="131" y="164" width="250" height="244" rx="26" fill="#33446B" fill-opacity="0.98" stroke="rgba(255,255,255,0.20)" stroke-width="2" filter="url(#cardShadow)" />
+
+  <!-- 最前面カード -->
+  <g filter="url(#cardShadow)">
+    <rect x="112" y="118" width="288" height="258" rx="28" fill="url(#frontCardGrad)" />
+    <rect x="113" y="119" width="286" height="256" rx="27" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="2" />
+  </g>
+
+  <!-- 最前面カード内のコンテンツ表現 -->
+  <!-- 左側アクセントライン -->
+  <rect x="144" y="184" width="14" height="142" rx="7" fill="url(#accentGrad)" />
+
+  <!-- カラーアクセントバー -->
+  <rect x="176" y="184" width="98" height="20" rx="10" fill="url(#accentGrad)" />
+
+  <!-- 整然とした角丸テキストバー -->
+  <rect x="176" y="226" width="188" height="20" rx="10" fill="#465980" />
+  <rect x="176" y="266" width="154" height="20" rx="10" fill="#6B7FA8" />
+  <rect x="176" y="306" width="112" height="20" rx="10" fill="#889BC2" />
+
+  <!-- 上部中央のクリップ留め具 -->
+  <g filter="url(#clipShadow)">
+    <!-- クリップ上部リング -->
+    <rect x="220" y="76" width="72" height="44" rx="22" fill="url(#clipRingGrad)" />
+    <rect x="236" y="89" width="40" height="18" rx="9" fill="#192034" />
+    <!-- クリップ本体バー -->
+    <rect x="184" y="98" width="144" height="44" rx="16" fill="url(#clipGrad)" />
+    <!-- クリップ上部ハイライト -->
+    <rect x="196" y="102" width="120" height="4" rx="2" fill="rgba(255,255,255,0.42)" />
+    <rect x="185" y="99" width="142" height="42" rx="15" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2" />
+  </g>
+</svg>
