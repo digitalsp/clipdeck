@@ -1,0 +1,101 @@
+name: clipdeck
+arch: ${CLIPDECK_ARCH:-amd64}
+platform: linux
+version: ${CLIPDECK_VERSION:-0.1.0}
+section: utils
+priority: optional
+maintainer: digitalsp <82262872+digitalsp@users.noreply.github.com>
+description: |
+  Linux デスクトップ向けのクリップボード履歴アプリ
+  テキスト、HTML、画像、ファイル URI を保存し、Super + V で素早く検索・貼り付けできます。
+homepage: https://github.com/digitalsp/clipdeck
+license: MIT
+
+overrides:
+  deb:
+    recommends:
+      - fonts-noto-cjk
+      - fonts-noto-color-emoji
+    suggests:
+      - wl-clipboard
+      - wtype
+      - ydotool
+  rpm:
+    recommends:
+      - google-noto-sans-cjk-jp-fonts
+      - google-noto-emoji-color-fonts
+    suggests:
+      - wl-clipboard
+      - wtype
+      - ydotool
+  archlinux:
+    suggests:
+      - "noto-fonts-cjk: 日本語表示用フォント"
+      - "noto-fonts-emoji: カラー絵文字用フォント"
+      - "wl-clipboard: wlroots/KDE Wayland でのクリップボード監視"
+      - "wtype: wlroots Wayland での自動貼り付け"
+
+contents:
+  - src: target/release/clipdeck
+    dst: /usr/bin/clipdeck
+    file_info:
+      mode: 0755
+  - src: packaging/clipdeck.service
+    dst: /usr/lib/systemd/user/clipdeck.service
+    file_info:
+      mode: 0644
+  - src: packaging/clipdeck.desktop
+    dst: /usr/share/applications/clipdeck.desktop
+    file_info:
+      mode: 0644
+  - src: assets/icons/clipdeck.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/clipdeck.svg
+    file_info:
+      mode: 0644
+  - src: assets/icons/clipdeck-48.png
+    dst: /usr/share/icons/hicolor/48x48/apps/clipdeck.png
+    file_info:
+      mode: 0644
+  - src: assets/icons/clipdeck-64.png
+    dst: /usr/share/icons/hicolor/64x64/apps/clipdeck.png
+    file_info:
+      mode: 0644
+  - src: assets/icons/clipdeck-128.png
+    dst: /usr/share/icons/hicolor/128x128/apps/clipdeck.png
+    file_info:
+      mode: 0644
+  - src: assets/icons/clipdeck-256.png
+    dst: /usr/share/icons/hicolor/256x256/apps/clipdeck.png
+    file_info:
+      mode: 0644
+  - src: assets/icons/clipdeck-512.png
+    dst: /usr/share/icons/hicolor/512x512/apps/clipdeck.png
+    file_info:
+      mode: 0644
+  - src: gnome-extension/clipdeck@digitalsp.github.io/extension.js
+    dst: /usr/share/gnome-shell/extensions/clipdeck@digitalsp.github.io/extension.js
+    file_info:
+      mode: 0644
+  - src: gnome-extension/clipdeck@digitalsp.github.io/metadata.json
+    dst: /usr/share/gnome-shell/extensions/clipdeck@digitalsp.github.io/metadata.json
+    file_info:
+      mode: 0644
+  - src: gnome-extension/clipdeck@digitalsp.github.io/schemas/org.gnome.shell.extensions.clipdeck.gschema.xml
+    dst: /usr/share/gnome-shell/extensions/clipdeck@digitalsp.github.io/schemas/org.gnome.shell.extensions.clipdeck.gschema.xml
+    file_info:
+      mode: 0644
+  - src: gnome-extension/clipdeck@digitalsp.github.io/schemas/gschemas.compiled
+    dst: /usr/share/gnome-shell/extensions/clipdeck@digitalsp.github.io/schemas/gschemas.compiled
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/clipdeck/LICENSE
+    file_info:
+      mode: 0644
+  - src: dist/THIRD-PARTY-NOTICES.txt
+    dst: /usr/share/licenses/clipdeck/THIRD-PARTY-NOTICES.txt
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/postinstall.sh

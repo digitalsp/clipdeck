@@ -1,0 +1,45 @@
+# Maintainer: digitalsp <82262872+digitalsp@users.noreply.github.com>
+
+pkgname=clipdeck-bin
+_pkgname=clipdeck
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Linux デスクトップ向けのクリップボード履歴アプリ（ビルド済みバイナリ）'
+arch=('x86_64')
+url='https://github.com/digitalsp/clipdeck'
+license=('MIT')
+depends=('fontconfig' 'gcc-libs' 'glibc')
+optdepends=(
+    'noto-fonts-cjk: 日本語表示用フォント'
+    'noto-fonts-emoji: カラー絵文字用フォント'
+    'wl-clipboard: wlroots / KDE Wayland でのクリップボード監視'
+    'wtype: wlroots Wayland での自動貼り付け'
+    'ydotool: KDE Wayland での自動貼り付け'
+)
+provides=('clipdeck')
+conflicts=('clipdeck')
+source=("${_pkgname}-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    local ext="gnome-extension/clipdeck@digitalsp.github.io"
+    local ext_dst="${pkgdir}/usr/share/gnome-shell/extensions/clipdeck@digitalsp.github.io"
+
+    install -Dm755 clipdeck "${pkgdir}/usr/bin/clipdeck"
+    install -Dm644 clipdeck.service "${pkgdir}/usr/lib/systemd/user/clipdeck.service"
+    install -Dm644 clipdeck.desktop "${pkgdir}/usr/share/applications/clipdeck.desktop"
+    install -Dm644 icons/clipdeck.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/clipdeck.svg"
+    for sz in 48 64 128 256 512; do
+        install -Dm644 "icons/clipdeck-${sz}.png" \
+            "${pkgdir}/usr/share/icons/hicolor/${sz}x${sz}/apps/clipdeck.png"
+    done
+
+    install -Dm644 "${ext}/extension.js" "${ext_dst}/extension.js"
+    install -Dm644 "${ext}/metadata.json" "${ext_dst}/metadata.json"
+    install -Dm644 "${ext}/schemas/org.gnome.shell.extensions.clipdeck.gschema.xml" \
+        "${ext_dst}/schemas/org.gnome.shell.extensions.clipdeck.gschema.xml"
+    install -Dm644 "${ext}/schemas/gschemas.compiled" "${ext_dst}/schemas/gschemas.compiled"
+
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 THIRD-PARTY-NOTICES.txt "${pkgdir}/usr/share/licenses/${pkgname}/THIRD-PARTY-NOTICES.txt"
+}

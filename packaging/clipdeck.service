@@ -1,0 +1,20 @@
+[Unit]
+Description=ClipDeck clipboard history application
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/clipdeck daemon
+Restart=on-failure
+RestartSec=2
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+RuntimeDirectory=clipdeck
+RuntimeDirectoryMode=0700
+
+[Install]
+WantedBy=graphical-session.target
