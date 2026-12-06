@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, IoContext, Result};
+use crate::error::{Error, Result};
 use crate::paths;
 use crate::store::write_atomic;
 
 pub const CONFIG_FILE: &str = "config.toml";
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+const MAX_APP_LIST_LEN: usize = 256;
 pub const MIN_HISTORY: u32 = 10;
 pub const MAX_HISTORY: u32 = 5000;
 pub const MIN_ITEM_SIZE_MIB: u32 = 1;
@@ -17,6 +19,22 @@ pub const MIN_POPUP_WIDTH: u32 = 360;
 pub const MAX_POPUP_WIDTH: u32 = 720;
 pub const MIN_POPUP_HEIGHT: u32 = 420;
 pub const MAX_POPUP_HEIGHT: u32 = 900;
+pub const MIN_SENSITIVE_TTL_SECS: u32 = 10;
+pub const MAX_SENSITIVE_TTL_SECS: u32 = 3600;
+pub const DEFAULT_SENSITIVE_TTL_SECS: u32 = 120;
+
+/// 秘密鍵・APIキー等の機密パターンを検出したときの扱い
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SensitivePolicy {
+    /// ディスクへ保存せず保護メモリ内に `sensitive_ttl_secs` 秒だけ一時保持する（ピン留めで永続化可）
+    #[default]
+    Ephemeral,
+    /// 履歴に一切保持しない
+    Ignore,
+    /// 通常項目と同様に永続化する
+    Allow,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +65,15 @@ pub struct Config {
     pub excluded_apps: Vec<String>,
     /// `Ctrl + Shift + V` で貼り付ける追加の端末アプリ
     pub extra_terminals: Vec<String>,
+    /// 秘密鍵・APIキー・認証情報付きURL等を検出したときの扱い
+    pub sensitive_policy: SensitivePolicy,
+    /// `sensitive_policy = "ephemeral"` 時にメモリ内へ一時保持する秒数
+    pub sensitive_ttl_secs: u32,
+    /// 一括削除時に SQLite WAL をトランケートして削除済み平文を即時消去するか
+    pub wal_checkpoint_on_clear: bool,
+    /// 外部 CLI（`clipdeck list` / `paste` 等）からの履歴参照・操作を許可するか
+    /// 既定 `false` にすることで、同一ユーザーの他プロセスによる `clipdeck list` 経由の窃取を防ぐ
+    pub allow_cli_read: bool,
 }
 
 impl Default for Config {
@@ -62,6 +89,10 @@ impl Default for Config {
             popup_height: 580,
             excluded_apps: Vec::new(),
             extra_terminals: Vec::new(),
+            sensitive_policy: SensitivePolicy::Ephemeral,
+            sensitive_ttl_secs: DEFAULT_SENSITIVE_TTL_SECS,
+            wal_checkpoint_on_clear: true,
+            allow_cli_read: false,
         }
     }
 }
@@ -73,6 +104,23 @@ impl Config {
 
     /// ファイルが存在しなければ既定値を返す
     pub fn load(path: &Path) -> Result<Self> {
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => {
+                return Err(Error::io(
+                    format!("{} を読み込めません", path.display()),
+                    err,
+                ));
+            }
+        };
+        if meta.len() > MAX_CONFIG_BYTES {
+            return Err(Error::InvalidInput(format!(
+                "{} のサイズが大きすぎます（上限 {} バイト）",
+                path.display(),
+                MAX_CONFIG_BYTES
+            )));
+        }
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
@@ -83,10 +131,11 @@ impl Config {
                 ));
             }
         };
-        toml::from_str(&text).map_err(|source| Error::ConfigParse {
+        let parsed: Self = toml::from_str(&text).map_err(|source| Error::ConfigParse {
             path: path.to_path_buf(),
             source,
-        })
+        })?;
+        Ok(parsed.sanitized())
     }
 
     pub fn load_default() -> Result<Self> {
@@ -96,8 +145,7 @@ impl Config {
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self)?;
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .io_context(|| format!("{} を作成できません", dir.display()))?;
+            paths::ensure_private_dir(dir)?;
         }
         write_atomic(path, text.as_bytes())
     }
@@ -121,13 +169,22 @@ impl Config {
             popup_height: self.popup_height.clamp(MIN_POPUP_HEIGHT, MAX_POPUP_HEIGHT),
             excluded_apps: sanitize_app_list(&self.excluded_apps),
             extra_terminals: sanitize_app_list(&self.extra_terminals),
+            sensitive_policy: self.sensitive_policy,
+            sensitive_ttl_secs: self
+                .sensitive_ttl_secs
+                .clamp(MIN_SENSITIVE_TTL_SECS, MAX_SENSITIVE_TTL_SECS),
+            wal_checkpoint_on_clear: self.wal_checkpoint_on_clear,
+            allow_cli_read: self.allow_cli_read,
         }
     }
 }
 
 fn sanitize_app_list(list: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(list.len());
+    let mut out: Vec<String> = Vec::with_capacity(list.len().min(MAX_APP_LIST_LEN));
     for item in list {
+        if out.len() >= MAX_APP_LIST_LEN {
+            break;
+        }
         let trimmed = item.trim();
         if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
             out.push(trimmed.to_owned());

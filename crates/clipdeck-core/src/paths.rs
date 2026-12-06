@@ -1,9 +1,11 @@
 //! XDG Base Directory に従った保存先の解決
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, IoContext, Result};
 
 pub const APP_DIR: &str = "clipdeck";
 
@@ -49,23 +51,81 @@ pub fn config_dir() -> Result<PathBuf> {
     Ok(xdg_dir("XDG_CONFIG_HOME", ".config")?.join(APP_DIR))
 }
 
-/// `$XDG_RUNTIME_DIR` を返す。未設定時は UID を含む一時ディレクトリを返す
+/// `$XDG_RUNTIME_DIR/clipdeck` を返す。未設定時は UID を含む専用一時ディレクトリを返す
 ///
-/// `/tmp` 直下は他ユーザーと共有されるため、ソケットを置く場所として直接は使わない
+/// 専用ディレクトリ（`0700`）にソケットを置くことで、作成直後の競合窓も含めて他ユーザーから隔離する
 pub fn runtime_dir() -> PathBuf {
     resolve_runtime_dir(std::env::var_os("XDG_RUNTIME_DIR"), current_uid())
 }
 
 pub fn resolve_runtime_dir(value: Option<OsString>, uid: u32) -> PathBuf {
     match value {
-        Some(value) if PathBuf::from(&value).is_absolute() => PathBuf::from(value),
+        Some(value) if PathBuf::from(&value).is_absolute() => PathBuf::from(value).join(APP_DIR),
         _ => std::env::temp_dir().join(format!("clipdeck-{uid}")),
     }
 }
 
 fn current_uid() -> u32 {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self").map_or(0, |m| m.uid())
+    rustix::process::geteuid().as_raw()
+}
+
+/// 現在の実効 UID を取得する
+pub(crate) fn current_uid_strict() -> Result<u32> {
+    Ok(rustix::process::geteuid().as_raw())
+}
+
+/// プロセスをダンプ不可（`PR_SET_DUMPABLE = 0`）および権限昇格不可（`PR_SET_NO_NEW_PRIVS`）に設定し、
+/// コアダンプや他プロセスからの `ptrace`・`/proc/<pid>/mem` 参照によるメモリ内漏洩を防ぐ
+pub fn harden_process() -> Result<()> {
+    let _ = rustix::thread::set_no_new_privs(true);
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).map_err(
+        |err| {
+            Error::io(
+                "プロセスのダンプ禁止設定（PR_SET_DUMPABLE）に失敗しました",
+                std::io::Error::from_raw_os_error(err.raw_os_error()),
+            )
+        },
+    )
+}
+
+/// 所有者のみアクセス可能（`0700`）な実ディレクトリを用意し、既存時はシンボリックリンクと所有者を検証する
+pub fn ensure_private_dir(dir: &Path) -> Result<()> {
+    let uid = current_uid_strict()?;
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() {
+                return Err(Error::io(
+                    format!("{} はディレクトリではありません（シンボリックリンクを含む）", dir.display()),
+                    std::io::Error::from(ErrorKind::AlreadyExists),
+                ));
+            }
+            if meta.uid() != uid {
+                return Err(Error::io(
+                    format!("{} の所有者が現在のユーザーと一致しません", dir.display()),
+                    std::io::Error::from(ErrorKind::PermissionDenied),
+                ));
+            }
+            if meta.mode() & 0o077 != 0 {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                    .io_context(|| format!("{} の権限を 0700 に設定できません", dir.display()))?;
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder
+                .create(dir)
+                .io_context(|| format!("{} を作成できません", dir.display()))?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                .io_context(|| format!("{} の権限を 0700 に設定できません", dir.display()))?;
+            Ok(())
+        }
+        Err(err) => Err(Error::io(
+            format!("{} を確認できません", dir.display()),
+            err,
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -103,7 +163,7 @@ mod tests {
     fn runtime_dir_falls_back_to_uid_scoped_temp_dir() {
         assert_eq!(
             resolve_runtime_dir(Some("/run/user/1000".into()), 1000),
-            PathBuf::from("/run/user/1000")
+            PathBuf::from("/run/user/1000/clipdeck")
         );
         let fallback = resolve_runtime_dir(None, 1234);
         assert!(fallback.ends_with("clipdeck-1234"));

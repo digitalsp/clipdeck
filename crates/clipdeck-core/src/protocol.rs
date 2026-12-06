@@ -349,12 +349,7 @@ pub fn bridge_socket_path() -> PathBuf {
 /// 接続できない場合は前回の異常終了で残ったものとして削除する
 pub fn bind_private_socket(path: &Path) -> Result<UnixListener> {
     if let Some(dir) = path.parent() {
-        if !dir.exists() {
-            std::fs::create_dir_all(dir)
-                .io_context(|| format!("{} を作成できません", dir.display()))?;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-                .io_context(|| format!("{} の権限を設定できません", dir.display()))?;
-        }
+        paths::ensure_private_dir(dir)?;
     }
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => {
@@ -386,6 +381,72 @@ pub fn bind_private_socket(path: &Path) -> Result<UnixListener> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
         .io_context(|| format!("{} の権限を設定できません", path.display()))?;
     Ok(listener)
+}
+
+/// Unix ソケット接続元プロセスの許可ポリシー
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerPolicy {
+    /// 自身と同一の実行バイナリ（`clipdeck` CLI / UI）のみ許可
+    SameExecutable,
+    /// GNOME Shell（`gnome-shell`）または同一実行バイナリのみ許可
+    GnomeShell,
+}
+
+fn strip_deleted_suffix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    match raw.strip_suffix(" (deleted)") {
+        Some(stripped) => PathBuf::from(stripped),
+        None => path.to_path_buf(),
+    }
+}
+
+/// `SO_PEERCRED` と `/proc/<pid>/exe` で接続元プロセスを検証し、同一ユーザーの他プロセスによる
+/// 履歴ダンプやブリッジ乗っ取りを防ぐ
+pub fn verify_peer(stream: &UnixStream, policy: PeerPolicy) -> Result<()> {
+    let cred = rustix::net::sockopt::socket_peercred(stream).map_err(|err| {
+        Error::io(
+            "接続元プロセスの認証情報（SO_PEERCRED）を取得できません",
+            std::io::Error::from_raw_os_error(err.raw_os_error()),
+        )
+    })?;
+    let my_uid = rustix::process::geteuid();
+    if cred.uid != my_uid {
+        return Err(Error::io(
+            "接続元ユーザーの UID が一致しません",
+            std::io::Error::from(ErrorKind::PermissionDenied),
+        ));
+    }
+    if std::env::var_os("CLIPDECK_TEST_ALLOW_PEER_EXE").is_some_and(|v| v == "1") {
+        return Ok(());
+    }
+    let peer_pid = cred.pid.as_raw_nonzero().get();
+    let peer_exe = std::fs::read_link(format!("/proc/{peer_pid}/exe")).map_err(|err| {
+        Error::io(
+            format!("接続元プロセス（PID {peer_pid}）の実行パスを確認できません"),
+            err,
+        )
+    })?;
+    let self_exe = std::fs::read_link("/proc/self/exe")
+        .io_context(|| "自プロセスの実行パスを確認できません".to_owned())?;
+    let peer_norm = strip_deleted_suffix(&peer_exe);
+    let self_norm = strip_deleted_suffix(&self_exe);
+    let allowed = match policy {
+        PeerPolicy::SameExecutable => peer_norm == self_norm,
+        PeerPolicy::GnomeShell => {
+            peer_norm == self_norm
+                || peer_norm
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|name| name == "gnome-shell")
+        }
+    };
+    if !allowed {
+        return Err(Error::io(
+            "許可されていないプロセスからの IPC 接続を拒否しました",
+            std::io::Error::from(ErrorKind::PermissionDenied),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -694,6 +755,8 @@ mod tests {
 
         let mut client = UnixStream::connect(&path).unwrap();
         let (mut server, _) = listener.accept().unwrap();
+        verify_peer(&server, PeerPolicy::SameExecutable).unwrap();
+        verify_peer(&server, PeerPolicy::GnomeShell).unwrap();
         write_frame(&mut client, &ClientToDaemon::Status).unwrap();
         drop(client);
         let mut raw = Vec::new();

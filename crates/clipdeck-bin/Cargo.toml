@@ -15,7 +15,7 @@ clipdeck-core.workspace = true
 clipdeck-platform.workspace = true
 clipdeck-ui.workspace = true
 
-signal-hook = "0.3"
+signal-hook.workspace = true
 image.workspace = true
 
 [dev-dependencies]

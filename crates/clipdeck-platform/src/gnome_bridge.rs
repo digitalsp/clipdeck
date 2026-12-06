@@ -1,4 +1,4 @@
-//! GNOME Shell 拡張（`clipdeck@clipdeck.dev`）と Unix ソケットで通信するバックエンド
+//! GNOME Shell 拡張（`clipdeck@digitalsp.github.io`）と Unix ソケットで通信するバックエンド
 //!
 //! 拡張は再読み込みや GNOME Shell の再起動のたびに接続し直すため、接続は常に最新の 1 本だけを
 //! 有効とし、新しい接続が来たら古い接続を閉じる。各接続の受信は専用スレッドのブロッキング
@@ -176,6 +176,14 @@ fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, events: &Sender<Pl
             break;
         }
         let Ok(stream) = stream else { continue };
+        if clipdeck_core::protocol::verify_peer(
+            &stream,
+            clipdeck_core::protocol::PeerPolicy::GnomeShell,
+        )
+        .is_err()
+        {
+            continue;
+        }
         if stream
             .set_write_timeout(Some(std::time::Duration::from_secs(5)))
             .is_err()

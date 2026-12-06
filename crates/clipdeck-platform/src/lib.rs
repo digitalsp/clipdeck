@@ -359,11 +359,15 @@ impl SelfWriteCache {
     }
 }
 
-/// `PATH` から実行ファイルを探す
+/// `PATH` から実行ファイルを探す（他者書き込み可能なディレクトリは PATH ハイジャック防止のため除外する）
 pub(crate) fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
+        .filter(|dir| {
+            std::fs::metadata(dir)
+                .is_ok_and(|m| m.is_dir() && (m.permissions().mode() & 0o002 == 0))
+        })
         .map(|dir| dir.join(name))
         .find(|candidate| {
             std::fs::metadata(candidate)

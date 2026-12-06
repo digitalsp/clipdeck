@@ -13,6 +13,10 @@ const SECRET_MIME_TYPES: &[&str] = &[
     "application/x-lastpass",
     "application/x-enpass",
     "application/x-passwordsafe",
+    "application/x-nspasteboard-concealed",
+    "application/x-nspasteboard-concealed-type",
+    "org.nspasteboard.ConcealedType",
+    "org.nspasteboard.TransientType",
     "x-kde-passwordManagerHint/secret",
 ];
 
@@ -99,6 +103,7 @@ pub enum IgnoreReason {
     SecretMimeType,
     PasswordManagerApp,
     UserExcludedApp,
+    SensitivePattern,
 }
 
 /// `wm_class` が一覧のいずれかに一致するか（大文字小文字非依存）
@@ -145,6 +150,115 @@ pub fn is_secret_hint(value: &str) -> bool {
         .eq_ignore_ascii_case("secret")
 }
 
+/// テキストが秘密鍵・APIキー・認証情報付きURLなど高確度の機密情報を含むか判定する
+pub fn is_sensitive_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // PEM 秘密鍵
+    if trimmed.contains("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") {
+        return true;
+    }
+    // 既知のトークン・APIキープレフィックス
+    const TOKEN_PREFIXES: &[&str] = &[
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "sk-proj-",
+        "sk-ant-",
+        "sk_live_",
+        "rk_live_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+    ];
+    for word in trimmed.split_whitespace() {
+        let token = word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')'));
+        if TOKEN_PREFIXES
+            .iter()
+            .any(|p| token.starts_with(p) && token.len() >= p.len() + 16)
+        {
+            return true;
+        }
+        // AWS Access Key ID (AKIA / ASIA + 16文字の英大文字・数字)
+        if (token.starts_with("AKIA") || token.starts_with("ASIA"))
+            && token.len() == 20
+            && token.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            return true;
+        }
+        // Google API Key (AIza + 35文字)
+        if token.starts_with("AIza")
+            && token.len() == 39
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return true;
+        }
+    }
+    // 単一行の認証ヘッダ・認証情報付き URL・機密環境変数代入
+    if !trimmed.contains('\n') {
+        let lower = trimmed.to_ascii_lowercase();
+        if (lower.starts_with("authorization: bearer ") || lower.starts_with("authorization: basic "))
+            && trimmed.len() >= 28
+        {
+            return true;
+        }
+        if has_url_credentials(trimmed) {
+            return true;
+        }
+        if let Some((lhs, rhs)) = trimmed.split_once('=') {
+            let key = lhs.trim().trim_start_matches("export ").trim();
+            let val = rhs.trim().trim_matches(|c| c == '"' || c == '\'');
+            let is_secret_key = !key.is_empty()
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && [
+                    "PASSWORD",
+                    "PASSWD",
+                    "SECRET",
+                    "API_KEY",
+                    "PRIVATE_KEY",
+                    "ACCESS_TOKEN",
+                    "AUTH_TOKEN",
+                ]
+                .iter()
+                .any(|s| key.to_ascii_uppercase().ends_with(s));
+            if is_secret_key && val.len() >= 6 && !val.starts_with('$') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_url_credentials(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return false;
+    };
+    if !matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "postgres" | "postgresql" | "mysql" | "redis" | "rediss" | "mongodb" | "mongodb+srv" | "amqp" | "amqps"
+    ) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let Some((userinfo, host)) = authority.rsplit_once('@') else {
+        return false;
+    };
+    if host.is_empty() {
+        return false;
+    }
+    userinfo
+        .split_once(':')
+        .is_some_and(|(_, pass)| !pass.is_empty())
+}
+
 /// 取り込みを除外すべきなら理由を返す
 pub fn ignore_reason(input: &NewClipInput, user_excluded_apps: &[String]) -> Option<IgnoreReason> {
     if input
@@ -172,6 +286,9 @@ pub fn ignore_reason(input: &NewClipInput, user_excluded_apps: &[String]) -> Opt
         {
             return Some(IgnoreReason::UserExcludedApp);
         }
+    }
+    if input.text.as_deref().is_some_and(is_sensitive_text) {
+        return Some(IgnoreReason::SensitivePattern);
     }
     None
 }
@@ -287,5 +404,32 @@ mod tests {
             ignore_reason(&from_user_excluded, &["vault".to_owned()]),
             Some(IgnoreReason::UserExcludedApp)
         );
+
+        let pem = NewClipInput::text("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----");
+        assert_eq!(ignore_reason(&pem, &[]), Some(IgnoreReason::SensitivePattern));
+    }
+
+    #[test]
+    fn sensitive_text_detects_secrets_without_false_positives() {
+        for secret in [
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----",
+            "ghp_1234567890abcdef1234567890abcdef1234",
+            "AKIAIOSFODNN7EXAMPLE",
+            "sk-proj-1234567890abcdef1234567890",
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            "postgres://admin:s3cr3tpass@db.example.com:5432/app",
+            "export API_KEY=my_super_secret_value",
+        ] {
+            assert!(is_sensitive_text(secret), "should detect: {secret}");
+        }
+        for safe in [
+            "https://github.com/digitalsp/clipdeck",
+            "https://example.com/docs?q=password",
+            "普通の日本語テキスト",
+            "export API_KEY=$API_KEY",
+            "let x = 42;",
+        ] {
+            assert!(!is_sensitive_text(safe), "should not detect: {safe}");
+        }
     }
 }

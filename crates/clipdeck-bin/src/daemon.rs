@@ -1,12 +1,12 @@
 use crate::Result;
 use clipdeck_core::{
-    config::Config,
-    model::{ClipKind, ExpressionKind, NewClipInput},
-    privacy,
+    config::{Config, SensitivePolicy},
+    model::{ClipId, ClipKind, ClipSummary, ExpressionKind, FilterKind, NewClipInput},
+    privacy::{self, IgnoreReason},
     protocol::{
         self, ClientToDaemon as Request, DaemonStatus, DaemonToClient as Reply, FrameReader,
     },
-    store::Store,
+    store::{Store, now_ms},
 };
 use clipdeck_platform::{
     DesktopEnv, PasteRequest, PlatformBackend, PlatformEvent, gnome_bridge::GnomeBridgeBackend,
@@ -23,11 +23,75 @@ use std::{
     sync::mpsc::{self, Sender},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+const MAX_EPHEMERAL_ITEMS: usize = 16;
+
+fn zeroize_bytes(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::hint::black_box(bytes);
+}
+
+fn zeroize_string(s: &mut String) {
+    let mut raw = std::mem::take(s).into_bytes();
+    zeroize_bytes(&mut raw);
+}
+
+/// ディスクへ書かずに保護メモリ内でのみ一時保持する機密候補項目
+struct EphemeralItem {
+    id: ClipId,
+    input: NewClipInput,
+    created_at: i64,
+    expires_at: Instant,
+    use_count: u32,
+}
+
+impl Drop for EphemeralItem {
+    fn drop(&mut self) {
+        if let Some(t) = self.input.text.as_mut() {
+            zeroize_string(t);
+        }
+        if let Some(h) = self.input.html.as_mut() {
+            zeroize_string(h);
+        }
+        if let Some(d) = self.input.data.as_mut() {
+            zeroize_bytes(d);
+        }
+    }
+}
+
+impl EphemeralItem {
+    fn summary(&self, now: Instant) -> ClipSummary {
+        let remaining = self.expires_at.saturating_duration_since(now).as_secs();
+        let text = self.input.text.as_deref().unwrap_or_default();
+        let char_count = text.chars().count() as u32;
+        let line_count = text.lines().count().max(1) as u32;
+        ClipSummary {
+            id: self.id,
+            kind: ClipKind::PlainText,
+            preview_text: format!(
+                "🔒 機密候補（残り {remaining} 秒・メモリのみ）— Enter で貼付 / Ctrl+P で永続化"
+            ),
+            char_count,
+            line_count,
+            byte_size: text.len() as u64,
+            mime_type: self.input.mime_type.clone(),
+            source_app: self.input.source_app.clone(),
+            color: None,
+            image_width: None,
+            image_height: None,
+            thumb_path: None,
+            pinned: false,
+            created_at: self.created_at,
+            updated_at: self.created_at,
+            use_count: self.use_count,
+        }
+    }
+}
 
 enum Event {
     Client(Request, Sender<Reply>),
@@ -48,6 +112,8 @@ struct Worker {
     paused: bool,
     focus: Option<String>,
     pending_show: Option<PendingShow>,
+    ephemeral: Vec<EphemeralItem>,
+    next_ephemeral_id: i64,
 }
 impl Worker {
     fn notify(&self, c: UiCommand) {
@@ -115,6 +181,69 @@ impl Worker {
         }
         Ok(())
     }
+    fn purge_expired_ephemeral(&mut self) {
+        let now = Instant::now();
+        self.ephemeral.retain(|item| item.expires_at > now);
+    }
+    fn store_ephemeral(&mut self, input: NewClipInput) {
+        self.purge_expired_ephemeral();
+        let ttl = Duration::from_secs(u64::from(self.config.sensitive_ttl_secs));
+        let now = Instant::now();
+        if let Some(existing) = self
+            .ephemeral
+            .iter_mut()
+            .find(|item| item.input.text == input.text)
+        {
+            existing.expires_at = now + ttl;
+            existing.created_at = now_ms();
+            existing.use_count = existing.use_count.saturating_add(1);
+            return;
+        }
+        let id = ClipId(self.next_ephemeral_id);
+        self.next_ephemeral_id = self.next_ephemeral_id.saturating_sub(1);
+        if self.ephemeral.len() >= MAX_EPHEMERAL_ITEMS {
+            self.ephemeral.remove(0);
+        }
+        self.ephemeral.push(EphemeralItem {
+            id,
+            input,
+            created_at: now_ms(),
+            expires_at: now + ttl,
+            use_count: 1,
+        });
+    }
+    fn list_items(
+        &mut self,
+        query: &str,
+        filter: FilterKind,
+        pinned_only: bool,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<ClipSummary>> {
+        self.purge_expired_ephemeral();
+        let mut items = Vec::new();
+        if !pinned_only
+            && offset == 0
+            && query.trim().is_empty()
+            && matches!(filter, FilterKind::All | FilterKind::Text)
+        {
+            let now = Instant::now();
+            for entry in self.ephemeral.iter().rev() {
+                if items.len() >= limit as usize {
+                    break;
+                }
+                items.push(entry.summary(now));
+            }
+        }
+        let remaining = limit.saturating_sub(items.len() as u32);
+        if remaining > 0 {
+            items.extend(
+                self.store
+                    .list_summaries(query, filter, pinned_only, remaining, offset)?,
+            );
+        }
+        Ok(items)
+    }
     fn capture(&mut self, mut input: NewClipInput) -> Result<()> {
         let size = input.data.as_ref().map_or(0, Vec::len)
             + input.text.as_ref().map_or(0, String::len)
@@ -122,9 +251,23 @@ impl Worker {
         if self.paused
             || size as u64 > self.config.max_item_bytes()
             || (!self.config.store_images && input.is_image())
-            || privacy::ignore_reason(&input, &self.config.excluded_apps).is_some()
         {
             return Ok(());
+        }
+        if let Some(reason) = privacy::ignore_reason(&input, &self.config.excluded_apps) {
+            if reason == IgnoreReason::SensitivePattern {
+                match self.config.sensitive_policy {
+                    SensitivePolicy::Ignore => return Ok(()),
+                    SensitivePolicy::Ephemeral => {
+                        self.store_ephemeral(input);
+                        self.notify(UiCommand::RefreshItems);
+                        return Ok(());
+                    }
+                    SensitivePolicy::Allow => {}
+                }
+            } else {
+                return Ok(());
+            }
         }
         if input.text.as_deref().is_none_or(str::is_empty) {
             if let Some(html) = &input.html {
@@ -139,9 +282,26 @@ impl Worker {
         self.notify(UiCommand::RefreshItems);
         Ok(())
     }
+    fn handle_client(&mut self, r: Request) -> Result<Reply> {
+        let allowed_without_cli_read = matches!(
+            r,
+            Request::Status
+                | Request::Toggle
+                | Request::OpenSettings
+                | Request::SetPaused { .. }
+        );
+        if !allowed_without_cli_read && !self.config.allow_cli_read {
+            return Err(
+                "セキュリティ設定により外部 CLI からの履歴参照・操作は無効です（config.toml で allow_cli_read = true にすると有効化できます）"
+                    .into(),
+            );
+        }
+        self.handle(r)
+    }
     fn handle(&mut self, r: Request) -> Result<Reply> {
         let result = match r {
             Request::Status => {
+                self.purge_expired_ephemeral();
                 return Ok(Reply::Status(DaemonStatus {
                     paused: self.paused,
                     backend: self
@@ -149,7 +309,7 @@ impl Worker {
                         .as_ref()
                         .map_or("headless", |b| b.env().name())
                         .into(),
-                    item_count: self.store.count()?,
+                    item_count: self.store.count()? + self.ephemeral.len() as u64,
                     bridge_connected: self.connected,
                 }));
             }
@@ -178,9 +338,7 @@ impl Worker {
                 offset,
             } => {
                 return Ok(Reply::Items {
-                    items: self
-                        .store
-                        .list_summaries(&query, filter, pinned_only, limit, offset)?,
+                    items: self.list_items(&query, filter, pinned_only, limit, offset)?,
                 });
             }
             Request::RecentExpressions { kind, limit } => {
@@ -193,17 +351,48 @@ impl Worker {
                 self.notify(UiCommand::Paused(paused));
                 return Ok(Reply::Ok);
             }
-            Request::ClearUnpinned => Reply::Cleared {
-                removed: self.store.clear_unpinned()?,
-            },
+            Request::ClearUnpinned => {
+                let ephemeral_removed = self.ephemeral.len() as u64;
+                self.ephemeral.clear();
+                Reply::Cleared {
+                    removed: self
+                        .store
+                        .clear_unpinned_with_checkpoint(self.config.wal_checkpoint_on_clear)?
+                        + ephemeral_removed,
+                }
+            }
             Request::Delete { id } => {
-                self.store.delete_item(id)?;
+                self.purge_expired_ephemeral();
+                if id.0 < 0 {
+                    let before = self.ephemeral.len();
+                    self.ephemeral.retain(|item| item.id != id);
+                    if self.ephemeral.len() == before {
+                        return Err("一時保持項目は既に期限切れまたは削除済みです".into());
+                    }
+                } else {
+                    self.store.delete_item(id)?;
+                }
                 Reply::Deleted { id }
             }
             Request::TogglePin { id } => {
-                let pinned = self.store.toggle_pin(id)?;
-                self.store.prune_history(self.config.max_history)?;
-                Reply::PinChanged { id, pinned }
+                self.purge_expired_ephemeral();
+                if id.0 < 0 {
+                    let Some(pos) = self.ephemeral.iter().position(|item| item.id == id) else {
+                        return Err("一時保持項目は既に期限切れです".into());
+                    };
+                    let entry = self.ephemeral.remove(pos);
+                    let inserted = self.store.insert(&entry.input)?;
+                    let pinned = self.store.toggle_pin(inserted.id)?;
+                    self.store.prune_history(self.config.max_history)?;
+                    Reply::PinChanged {
+                        id: inserted.id,
+                        pinned,
+                    }
+                } else {
+                    let pinned = self.store.toggle_pin(id)?;
+                    self.store.prune_history(self.config.max_history)?;
+                    Reply::PinChanged { id, pinned }
+                }
             }
             Request::PasteText {
                 text,
@@ -218,6 +407,22 @@ impl Worker {
                 copy_only,
                 trim,
             } => {
+                self.purge_expired_ephemeral();
+                if id.0 < 0 {
+                    let Some(entry) = self.ephemeral.iter_mut().find(|item| item.id == id) else {
+                        return Err("一時保持項目は既に期限切れです".into());
+                    };
+                    let text = entry
+                        .input
+                        .text
+                        .as_deref()
+                        .ok_or("この項目にはテキストがありません")?;
+                    let mut p = PasteRequest::text(if trim { text.trim() } else { text });
+                    p.copy_only = copy_only;
+                    entry.use_count = entry.use_count.saturating_add(1);
+                    self.paste(p)?;
+                    return Ok(Reply::Ok);
+                }
                 let item = self.store.load_payload(id)?;
                 let mut p = if plain_text || trim {
                     let t = item
@@ -277,12 +482,8 @@ impl Worker {
                 pinned_only,
                 limit,
             } => {
-                self.notify(UiCommand::Items {
-                    request_id,
-                    items: self
-                        .store
-                        .list_summaries(&query, filter, pinned_only, limit, 0)?,
-                });
+                let items = self.list_items(&query, filter, pinned_only, limit, 0)?;
+                self.notify(UiCommand::Items { request_id, items });
                 return Ok(());
             }
             UiRequest::RecentExpressions { kind, limit } => {
@@ -358,6 +559,7 @@ impl Worker {
     }
 }
 fn client(mut stream: UnixStream, events: &Sender<Event>) -> Result<()> {
+    protocol::verify_peer(&stream, protocol::PeerPolicy::SameExecutable)?;
     stream.set_read_timeout(Some(Duration::from_secs(15)))?;
     stream.set_write_timeout(Some(Duration::from_secs(15)))?;
     if let Some(r) = FrameReader::new(BufReader::new(&stream)).read_frame()? {
@@ -367,18 +569,40 @@ fn client(mut stream: UnixStream, events: &Sender<Event>) -> Result<()> {
     }
     Ok(())
 }
+const MAX_CONCURRENT_IPC: usize = 32;
+
+struct ActiveGuard(Arc<AtomicUsize>);
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn listen(socket: UnixListener, events: Sender<Event>, stopped: Arc<AtomicBool>) {
+    let active = Arc::new(AtomicUsize::new(0));
     for stream in socket.incoming() {
         if stopped.load(Ordering::Acquire) {
             break;
         }
         let Ok(stream) = stream else { break };
+        let prev = active.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_CONCURRENT_IPC {
+            active.fetch_sub(1, Ordering::AcqRel);
+            continue;
+        }
+        let guard = ActiveGuard(Arc::clone(&active));
         let tx = events.clone();
-        thread::spawn(move || {
-            if let Err(e) = client(stream, &tx) {
-                eprintln!("IPC: {e}");
-            }
-        });
+        if let Err(e) = thread::Builder::new()
+            .name("clipdeck-ipc".into())
+            .spawn(move || {
+                let _guard = guard;
+                if let Err(e) = client(stream, &tx) {
+                    eprintln!("IPC: {e}");
+                }
+            })
+        {
+            eprintln!("IPC スレッドを起動できません: {e}");
+        }
     }
 }
 struct SocketFile(std::path::PathBuf);
@@ -393,6 +617,9 @@ fn work(
     events: Sender<Event>,
     rx: mpsc::Receiver<Event>,
 ) -> Result<()> {
+    if let Err(e) = clipdeck_core::paths::harden_process() {
+        eprintln!("プロセス保護設定に失敗しました: {e}");
+    }
     let path = protocol::daemon_socket_path();
     let listener = protocol::bind_private_socket(&path)?;
     let socket_file = SocketFile(path);
@@ -407,7 +634,7 @@ fn work(
     };
     let mut store = Store::open_default()?;
     if config.clear_unpinned_on_boot {
-        store.clear_unpinned()?;
+        store.clear_unpinned_with_checkpoint(config.wal_checkpoint_on_clear)?;
     }
     store.prune_history(config.max_history)?;
     store.prune_orphaned_blobs()?;
@@ -435,6 +662,8 @@ fn work(
         connected: false,
         focus: None,
         pending_show: None,
+        ephemeral: Vec::new(),
+        next_ephemeral_id: -1,
     };
     for event in rx {
         let result = match event {
@@ -442,7 +671,7 @@ fn work(
             Event::Ui(r) => w.ui_request(r),
             Event::Platform(e) => w.platform(e),
             Event::Client(r, reply) => {
-                let res = w.handle(r).unwrap_or_else(|e| Reply::Error {
+                let res = w.handle_client(r).unwrap_or_else(|e| Reply::Error {
                     message: e.to_string(),
                 });
                 let _ = reply.send(res);

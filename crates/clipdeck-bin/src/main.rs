@@ -118,23 +118,28 @@ fn doctor() {
     };
     match env {
         DesktopEnv::GnomeWayland => {
-            inspect(
-                "拡張",
-                "gnome-extensions",
-                &["info", "clipdeck@clipdeck.dev"],
-            );
+            const UUID: &str = "clipdeck@digitalsp.github.io";
+            inspect("拡張", "gnome-extensions", &["info", UUID]);
             inspect(
                 "通知のショートカット",
                 "gsettings",
                 &["get", "org.gnome.shell.keybindings", "toggle-message-tray"],
             );
-            let root = env::var_os("XDG_DATA_HOME")
+            let user_root = env::var_os("XDG_DATA_HOME")
                 .map(std::path::PathBuf::from)
                 .or_else(|| {
                     env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
                 });
-            if let Some(root) = root {
-                let path = root.join("gnome-shell/extensions/clipdeck@clipdeck.dev/schemas");
+            let schema_dir = user_root
+                .map(|r| r.join(format!("gnome-shell/extensions/{UUID}/schemas")))
+                .filter(|p| p.exists())
+                .or_else(|| {
+                    let sys = std::path::PathBuf::from(format!(
+                        "/usr/share/gnome-shell/extensions/{UUID}/schemas"
+                    ));
+                    sys.exists().then_some(sys)
+                });
+            if let Some(path) = schema_dir {
                 inspect(
                     "ClipDeck のショートカット",
                     "gsettings",

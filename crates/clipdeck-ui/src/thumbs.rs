@@ -60,11 +60,13 @@ impl ThumbnailCache {
     }
 }
 fn decode(path: &Path) -> Option<Pixmap> {
-    let rgba = image::ImageReader::open(path)
-        .ok()?
-        .decode()
-        .ok()?
-        .into_rgba8();
+    let mut reader = image::ImageReader::open(path).ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(4 * 1024 * 1024);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.into_rgba8();
     let size = IntSize::from_wh(rgba.width(), rgba.height())?;
     let mut data = rgba.into_raw();
     for px in data.chunks_exact_mut(4) {

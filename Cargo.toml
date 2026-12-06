@@ -10,7 +10,9 @@ members = [
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
-license = "MIT OR Apache-2.0"
+license = "MIT"
+repository = "https://github.com/digitalsp/clipdeck"
+readme = "README.md"
 rust-version = "1.85"
 
 [workspace.dependencies]
@@ -22,8 +24,11 @@ blake3 = "1.8"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
+rustix = { version = "1", default-features = false, features = ["net", "process", "thread"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+signal-hook = "0.3"
+# crates.io 正式版に Wayland/X11 の必要修正が含まれ次第バージョン指定へ移行する
 softbuffer = { git = "https://github.com/rust-windowing/softbuffer", rev = "9a7c9caf4ac29a8ae361d68c9a5babb97e36dc70", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 tempfile = "3"
 thiserror = "2"

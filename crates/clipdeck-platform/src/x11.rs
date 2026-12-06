@@ -549,6 +549,7 @@ struct Fetch {
     text_mime: String,
     html: Option<String>,
     image: Option<(String, Vec<u8>)>,
+    source_app: Option<String>,
     timestamp: u32,
 }
 
@@ -578,6 +579,7 @@ fn event_loop(inner: &Inner, events: &Sender<PlatformEvent>) {
                     Ok(())
                 } else {
                     let mut next = Fetch {
+                        source_app: active_app(inner).ok().flatten(),
                         timestamp: ev.selection_timestamp,
                         ..Fetch::default()
                     };
@@ -646,6 +648,14 @@ fn on_selection_notify(
         return Ok(());
     };
     if property == NONE {
+        // パスワードマネージャの秘匿ヒント取得に失敗した場合は安全側（取り込み中止）に倒す
+        let is_password_hint = fetch.current.as_ref().is_some_and(|(_, name)| {
+            name.eq_ignore_ascii_case(clipdeck_core::privacy::PASSWORD_MANAGER_HINT_MIME)
+        });
+        if is_password_hint {
+            *slot = None;
+            return Ok(());
+        }
         // 所有者がこのターゲットを変換できなかった
         return advance(inner, slot, Vec::new(), events);
     }
@@ -704,6 +714,8 @@ fn on_incr_chunk(
     advance(inner, slot, data, events)
 }
 
+const MAX_TARGETS_ATOMS: usize = 256;
+
 fn plan_targets(
     inner: &Inner,
     slot: &mut Option<Fetch>,
@@ -713,8 +725,9 @@ fn plan_targets(
     let Some(fetch) = slot.as_mut() else {
         return Ok(());
     };
-    let mut named = Vec::with_capacity(targets.len());
-    for &atom in targets {
+    let capped = &targets[..targets.len().min(MAX_TARGETS_ATOMS)];
+    let mut named = Vec::with_capacity(capped.len());
+    for &atom in capped {
         let name = inner.conn.get_atom_name(atom)?.reply()?.name;
         named.push((atom, String::from_utf8_lossy(&name).into_owned()));
     }
@@ -780,15 +793,19 @@ fn next_or_finish(
     if let Some(target) = fetch.pending.pop_front() {
         return request_target(inner, fetch, target);
     }
-    let Some(fetch) = slot.take() else {
+    let Some(mut fetch) = slot.take() else {
         return Ok(());
     };
+    let source_app = fetch
+        .source_app
+        .take()
+        .or_else(|| active_app(inner).ok().flatten());
     if let Step::Done(input) = finish(fetch) {
         if lock(&inner.self_writes).is_self_write_input(&input) {
             return Ok(());
         }
         let input = NewClipInput {
-            source_app: active_app(inner).ok().flatten(),
+            source_app,
             ..*input
         };
         let _ = events.send(PlatformEvent::ClipboardChanged(input));

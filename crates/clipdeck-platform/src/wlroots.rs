@@ -5,7 +5,7 @@
 //! 主要ディストリビューションで標準的に入手でき、`--watch` でイベント駆動の監視ができるため
 
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Sender;
@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use clipdeck_core::model::{ClipHints, NewClipInput, is_image_mime};
 use clipdeck_core::privacy::{PASSWORD_MANAGER_HINT_MIME, is_secret_hint};
+use clipdeck_core::protocol::MAX_FRAME_SIZE;
 use serde_json::Value;
 
 use crate::{
@@ -253,6 +254,12 @@ impl WlrootsBackend {
     }
 
     fn write_clipboard(&self, request: &PasteRequest) -> Result<()> {
+        if !is_safe_mime_type(&request.mime_type) {
+            return Err(PlatformError::CommandFailed {
+                command: "wl-copy".into(),
+                detail: format!("不正な MIME タイプです: {}", request.mime_type),
+            });
+        }
         let mut child = Command::new(&self.tools.wl_copy)
             .arg("--type")
             .arg(&request.mime_type)
@@ -322,7 +329,7 @@ impl PlatformBackend for WlrootsBackend {
             return Ok(());
         }
         let mut child = Command::new(&self.tools.wl_paste)
-            .args(["--watch", "sh", "-c", "echo \"${CLIPBOARD_STATE:-data}\""])
+            .args(["--watch", "/bin/sh", "-c", "echo \"${CLIPBOARD_STATE:-data}\""])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -386,6 +393,7 @@ fn watch_loop(
         if parse_watch_state(&line) != WatchState::Data {
             continue;
         }
+        let source_app = active_app_for(compositor);
         let input = match fetch_clipboard(tools) {
             Ok(Some(input)) => input,
             Ok(None) | Err(_) => continue,
@@ -394,7 +402,7 @@ fn watch_loop(
             continue;
         }
         let input = NewClipInput {
-            source_app: active_app_for(compositor),
+            source_app,
             ..input
         };
         if events.send(PlatformEvent::ClipboardChanged(input)).is_err() {
@@ -476,20 +484,53 @@ fn spawn_error(name: &'static str, err: std::io::Error) -> PlatformError {
     }
 }
 
+fn is_safe_mime_type(mime: &str) -> bool {
+    !mime.is_empty()
+        && !mime.starts_with('-')
+        && mime.len() <= 255
+        && mime.contains('/')
+        && mime.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+}
+
+const MAX_STDERR_BYTES: u64 = 4096;
+
 fn run_capture(name: &'static str, program: &OsStr, args: &[&str]) -> Result<Vec<u8>> {
-    let output = Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| spawn_error(name, e))?;
-    if !output.status.success() {
+    let mut out = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take((MAX_FRAME_SIZE + 1) as u64)
+            .read_to_end(&mut out)
+            .map_err(|e| PlatformError::io(format!("{name} の出力を読み込めません"), e))?;
+    }
+    if out.len() > MAX_FRAME_SIZE {
+        let _ = child.kill();
+        let _ = child.wait();
         return Err(PlatformError::CommandFailed {
             command: name.to_owned(),
-            detail: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            detail: format!("出力が上限（{MAX_FRAME_SIZE} バイト）を超えました"),
         });
     }
-    Ok(output.stdout)
+    let mut err_buf = Vec::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(MAX_STDERR_BYTES).read_to_end(&mut err_buf);
+    }
+    let status = child
+        .wait()
+        .map_err(|e| PlatformError::io(format!("{name} の終了を待てません"), e))?;
+    if !status.success() {
+        return Err(PlatformError::CommandFailed {
+            command: name.to_owned(),
+            detail: String::from_utf8_lossy(&err_buf).trim().to_owned(),
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

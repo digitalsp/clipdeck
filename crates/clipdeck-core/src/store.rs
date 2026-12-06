@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::{Cursor, ErrorKind, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -115,6 +116,13 @@ const THUMB_REFERENCED_SQL: &str = "SELECT EXISTS(SELECT 1 FROM clips WHERE thum
 /// これを超える数の短い検索語を含む SQL は文字列ごとに異なり再利用されにくいため、
 /// ステートメントキャッシュへ入れない
 const CACHED_LIKE_TERMS_MAX: usize = 3;
+/// 1 回の検索クエリで処理する最大語数
+const MAX_SEARCH_TERMS: usize = 32;
+/// 1 回の一覧取得で返す最大件数
+const MAX_LIST_LIMIT: u32 = 1000;
+/// サムネイル生成時に許容する元画像の最大寸法・最大デコードメモリ
+const MAX_DECODE_DIMENSION: u32 = 16_384;
+const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InsertOutcome {
@@ -143,19 +151,19 @@ impl Store {
     }
 
     pub fn open(db_path: &Path, data_dir: &Path) -> Result<Self> {
+        paths::ensure_private_dir(data_dir)?;
         let blobs_dir = data_dir.join("blobs");
         let thumbs_dir = data_dir.join("thumbs");
         for dir in [&blobs_dir, &thumbs_dir] {
-            std::fs::create_dir_all(dir)
-                .io_context(|| format!("{} を作成できません", dir.display()))?;
+            paths::ensure_private_dir(dir)?;
         }
         if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .io_context(|| format!("{} を作成できません", parent.display()))?;
+            paths::ensure_private_dir(parent)?;
         }
         let conn = Connection::open(db_path)?;
         configure(&conn)?;
         migrate(&conn)?;
+        restrict_db_permissions(db_path)?;
         Ok(Self {
             conn,
             blobs_dir,
@@ -366,7 +374,7 @@ impl Store {
         }
         let mut fts_terms = Vec::new();
         let mut like_terms = 0;
-        for term in query.split_whitespace() {
+        for term in query.split_whitespace().take(MAX_SEARCH_TERMS) {
             if term.chars().count() >= TRIGRAM_MIN_CHARS {
                 fts_terms.push(format!("\"{}\"", term.replace('"', "\"\"")));
             } else {
@@ -380,7 +388,7 @@ impl Store {
             args.push(Value::Text(fts_terms.join(" AND ")));
         }
         sql.push_str(" ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?");
-        args.push(Value::Integer(i64::from(limit)));
+        args.push(Value::Integer(i64::from(limit.min(MAX_LIST_LIMIT))));
         args.push(Value::Integer(i64::from(offset)));
 
         let run = |stmt: &mut Statement<'_>| {
@@ -426,7 +434,7 @@ impl Store {
             color: color.map(|c| ColorValue::from_u32(c as u32)),
             image_width: row.get(9)?,
             image_height: row.get(10)?,
-            thumb_path: thumb_key.map(|key| self.thumb_path(&key)),
+            thumb_path: thumb_key.and_then(|key| self.thumb_path(&key)),
             pinned: row.get(12)?,
             created_at: row.get(13)?,
             updated_at: row.get(14)?,
@@ -535,8 +543,10 @@ impl Store {
         };
         // 同じ blob を別の行（HTML だけ異なる同一テキストなど）が参照している場合は残す
         for key in [text_blob, html_blob, data_blob].into_iter().flatten() {
-            if !self.blob_referenced(&key)? {
-                remove_if_exists(&self.blob_path(&key))?;
+            if !self.blob_referenced(&key)?
+                && let Some(path) = self.blob_path(&key)
+            {
+                remove_if_exists(&path)?;
             }
         }
         if let Some(key) = thumb_key {
@@ -544,8 +554,8 @@ impl Store {
                 .conn
                 .prepare_cached(THUMB_REFERENCED_SQL)?
                 .query_row([&key], |row| row.get(0))?;
-            if !referenced {
-                remove_if_exists(&self.thumb_path(&key))?;
+            if !referenced && let Some(path) = self.thumb_path(&key) {
+                remove_if_exists(&path)?;
             }
         }
         Ok(())
@@ -553,10 +563,21 @@ impl Store {
 
     /// ピン留め以外の全項目を削除し、削除件数を返す
     pub fn clear_unpinned(&mut self) -> Result<u64> {
+        self.clear_unpinned_with_checkpoint(true)
+    }
+
+    /// ピン留め以外の全項目を削除する。`checkpoint` が `true` のとき WAL をトランケートする
+    pub fn clear_unpinned_with_checkpoint(&mut self, checkpoint: bool) -> Result<u64> {
         let removed = self
             .conn
             .execute("DELETE FROM clips WHERE pinned = 0", [])?;
         self.prune_orphaned_blobs()?;
+        if checkpoint {
+            // WAL に削除前の平文が残らないようトランケートする
+            let _ = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
         Ok(removed as u64)
     }
 
@@ -655,19 +676,19 @@ impl Store {
             .map_err(Error::from)
     }
 
-    fn blob_path(&self, key: &str) -> PathBuf {
-        self.blobs_dir.join(key)
+    fn blob_path(&self, key: &str) -> Option<PathBuf> {
+        is_hex_key(key).then(|| self.blobs_dir.join(key))
     }
 
-    fn thumb_path(&self, key: &str) -> PathBuf {
-        thumb_file(&self.thumbs_dir, key)
+    fn thumb_path(&self, key: &str) -> Option<PathBuf> {
+        is_hex_key(key).then(|| thumb_file(&self.thumbs_dir, key))
     }
 
     fn read_blob(&self, key: &str) -> Result<Vec<u8>> {
-        if !is_hex_key(key) {
+        let Some(path) = self.blob_path(key) else {
             return Err(Error::BlobMissing(key.to_owned()));
-        }
-        match std::fs::read(self.blob_path(key)) {
+        };
+        match std::fs::read(path) {
             Ok(bytes) => Ok(bytes),
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 Err(Error::BlobMissing(key.to_owned()))
@@ -713,7 +734,31 @@ fn configure(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "secure_delete", "ON")?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(())
+}
+
+fn restrict_db_permissions(db_path: &Path) -> Result<()> {
+    let base = db_path.as_os_str();
+    let mut candidates = vec![db_path.to_path_buf()];
+    for suffix in ["-wal", "-shm"] {
+        let mut s = base.to_os_string();
+        s.push(suffix);
+        candidates.push(PathBuf::from(s));
+    }
+    for path in candidates {
+        match std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(Error::io(
+                    format!("{} の権限を 0600 に設定できません", path.display()),
+                    err,
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -854,8 +899,11 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&tmp)
             .io_context(|| format!("{} を作成できません", tmp.display()))?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .io_context(|| format!("{} の権限を設定できません", tmp.display()))?;
         file.write_all(bytes)
             .and_then(|()| file.sync_all())
             .io_context(|| format!("{} へ書き込めません", tmp.display()))?;
@@ -880,9 +928,14 @@ pub struct Thumbnail {
 ///
 /// 角丸は表示倍率に合わせて UI 側で描くため、ここでは矩形のまま保存する
 pub fn make_thumbnail_png(data: &[u8]) -> Result<Thumbnail> {
-    let reader = image::ImageReader::new(Cursor::new(data))
+    let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .io_context(|| "画像形式を判定できません".to_owned())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    reader.limits(limits);
     let image = reader.decode()?;
     let (source_width, source_height) = (image.width(), image.height());
     let thumb = if source_width > THUMB_MAX_WIDTH || source_height > THUMB_MAX_HEIGHT {
