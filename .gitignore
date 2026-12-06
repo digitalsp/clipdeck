@@ -1,12 +1,23 @@
 /target
+/dist
 *.db
 *.db-wal
 *.db-shm
 *.db-journal
+*.sqlite
+*.sqlite3
+*.sock
+*.log
 *.swp
 *~
 .DS_Store
 /.idea
 /.vscode
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
 
 /gnome-extension/*/schemas/gschemas.compiled

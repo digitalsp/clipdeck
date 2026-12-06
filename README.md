@@ -6,16 +6,48 @@ ClipDeck は Linux デスクトップ向けのクリップボード履歴アプ�
 
 ## インストール
 
-Ubuntu 24.04 の GNOME Wayland セッション上で、Rust の stable ツールチェーン、C コンパイラ、Python 3、PyGObject、GLib のスキーマコンパイラが利用できる環境で実行します。日本語とカラー絵文字の表示には Noto Sans CJK JP と Noto Color Emoji を使用します。
+[GitHub Releases](https://github.com/digitalsp/clipdeck/releases) からお使いのディストリビューション向けパッケージ（`.deb` / `.rpm` / `.pkg.tar.zst`）をダウンロードしてインストールします。
+
+**Ubuntu / Debian (`.deb`)**
 
 ```sh
-./scripts/install.sh
-~/.local/bin/clipdeck doctor
+sudo apt install ./clipdeck_*_amd64.deb
 ```
 
-インストールスクリプトはバイナリ、hicolor テーマ用のアプリアイコン（SVG および各サイズ PNG）、デスクトップエントリ（`clipdeck.desktop`）、GNOME Shell 拡張、systemd のユーザーサービスを配置し、通知トレイを開くショートカットから `Super + V` だけを外して元の設定を保存します。Wayland 環境で初めて拡張を導入した場合は、一度再ログインすると拡張が自動で有効になります。
+**Fedora / RHEL / openSUSE (`.rpm`)**
 
-X11 環境では ClipDeck 本体が `Super + V` を登録します。wlroots 系や KDE Wayland 環境では、コンポジタがクリップボードの監視に対応している必要があります。wl-clipboard と貼り付け用ツール（wtype または ydotool）を導入したうえで、デスクトップのショートカットに `~/.local/bin/clipdeck toggle` を登録してください。ツールの検出結果は `clipdeck doctor` で確認できます。
+```sh
+sudo dnf install ./clipdeck-*.x86_64.rpm
+```
+
+**Arch Linux / Manjaro（AUR または `.pkg.tar.zst`）**
+
+```sh
+# AUR（公開後）
+yay -S clipdeck-bin   # ビルド済みバイナリ
+yay -S clipdeck       # ソースからビルド
+
+# GitHub Releases のパッケージから直接導入する場合
+sudo pacman -U ./clipdeck-*-x86_64.pkg.tar.zst
+```
+
+インストール後、ユーザーサービスを有効化します。
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now clipdeck.service
+clipdeck doctor
+```
+
+GNOME Wayland 環境では、同梱の GNOME Shell 拡張を有効化してください（初回導入後は一度再ログインが必要です）。通知トレイの `Super + V` と競合する場合は、GNOME の「設定 → キーボード → ショートカット」から通知一覧のショートカットを変更してください。
+
+```sh
+gnome-extensions enable clipdeck@digitalsp.github.io
+```
+
+X11 環境では ClipDeck 本体が `Super + V` を登録します。wlroots 系や KDE Wayland 環境では、コンポジタがクリップボードの監視に対応している必要があります。wl-clipboard と貼り付け用ツール（wtype または ydotool）を導入したうえで、デスクトップのショートカットに `clipdeck toggle` を登録してください。ツールの検出結果は `clipdeck doctor` で確認できます。
+
+日本語とカラー絵文字の表示には Noto Sans CJK JP と Noto Color Emoji を使用します。ソースからローカルビルドして試す場合は、開発用スクリプト `./scripts/install.sh` も利用できます。
 
 ## 操作
 
@@ -61,6 +93,20 @@ clipdeck render-demo /tmp/clipdeck.png
 ```toml
 clear_unpinned_on_boot = true
 excluded_apps = ["org.example.PrivateEditor"]
+# 機密候補（秘密鍵・APIキー等）の扱い: "ephemeral"（既定・メモリ内一時保持） / "ignore" / "allow"
+sensitive_policy = "ephemeral"
+sensitive_ttl_secs = 120
+# 一括削除時に SQLite WAL をトランケートするか（既定 true）
+wal_checkpoint_on_clear = true
+# 外部 CLI（clipdeck list / paste 等）からの履歴参照を許可するか（他プロセスからの窃取防止のため既定 false）
+allow_cli_read = false
 ```
 
 `./scripts/uninstall.sh` を実行すると、サービス、拡張機能、バイナリ、アプリアイコン（`hicolor` 内の SVG と各サイズ PNG）、`clipdeck.desktop` を削除し、通知トレイのショートカットを復元します。履歴は `${XDG_DATA_HOME:-~/.local/share}/clipdeck` に残ります。ピン留めした項目を含む全ての履歴と設定も削除する場合は、`./scripts/uninstall.sh --purge` を実行してください。
+
+## ライセンス
+
+ClipDeck は [MIT License](LICENSE) のもとで提供されます。
+
+- **GNOME Shell 拡張について**: 同梱の GNOME Shell 拡張（`gnome-extension/clipdeck@digitalsp.github.io/`）も MIT ライセンスで提供しており、GNOME Shell の `GPL-2.0-or-later` と互換性を保っています。
+- **生成AIの利用と権利表記について**: 本プロジェクトのソースコードおよびドキュメントの作成には生成AIによる支援が含まれています。著作権が成立する範囲については MIT ライセンスのもとで許諾し、AI生成により著作権が成立しない部分についても同様に無保証（AS IS）かつ自由に利用できるものとします。万一、第三者の権利を侵害するおそれのある箇所にお気づきの場合は、GitHub Issues にてご連絡いただければ速やかに対応します。
