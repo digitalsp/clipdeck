@@ -20,14 +20,9 @@ sudo apt install ./clipdeck_*_amd64.deb
 sudo dnf install ./clipdeck-*.x86_64.rpm
 ```
 
-**Arch Linux / Manjaro（AUR または `.pkg.tar.zst`）**
+**Arch Linux / Manjaro (`.pkg.tar.zst`)**
 
 ```sh
-# AUR（公開後）
-yay -S clipdeck-bin   # ビルド済みバイナリ
-yay -S clipdeck       # ソースからビルド
-
-# GitHub Releases のパッケージから直接導入する場合
 sudo pacman -U ./clipdeck-*-x86_64.pkg.tar.zst
 ```
 
