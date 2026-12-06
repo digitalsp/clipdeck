@@ -116,7 +116,7 @@ Windows 11 の 25 件制限をなくし、既定 500 件（`10〜5000` 件で設
 
 ### 4.1 GNOME Shell Wayland ブリッジ拡張（`gnome-extension/`）
 
-GNOME Shell 45〜48（Wayland）は `wlr-data-control-v1` / `wlr-layer-shell` / `virtual-keyboard-v1` を公開しないため、コンポジタ特権が必要な最小限の操作のみを薄い GNOME Shell 拡張（`clipdeck@clipdeck.dev`）が担当する。UI ロジックや履歴保持は拡張に持たせない。
+GNOME Shell 45〜48（Wayland）は `wlr-data-control-v1` / `wlr-layer-shell` / `virtual-keyboard-v1` を公開しないため、コンポジタ特権が必要な最小限の操作のみを薄い GNOME Shell 拡張（`clipdeck@digitalsp.github.io`）が担当する。UI ロジックや履歴保持は拡張に持たせない。
 
 1. クリップボード監視: `global.display.get_selection()` の `owner-changed` シグナル（ポーリングゼロ）を購読し、直近アクティブウィンドウの `wm_class`・タイトル・MIME タイプ一覧（`x-kde-passwordManagerHint` 検査含む）を取得し、テキスト／HTML／画像バイト列を Unix ソケット経由で `clipdeck` デーモンへ送信する。
 2. グローバルショートカット: `Main.wm.addKeybinding` で `<Super>v` を登録し、押下時にポインタ座標 `(px, py)`、アクティブモニタのワークエリア、直前フォーカスウィンドウ参照を保存した上でデーモンへ `TogglePopup` メッセージを送信する。

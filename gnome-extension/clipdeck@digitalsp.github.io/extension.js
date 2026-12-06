@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -9,11 +10,30 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const CLIP = Meta.SelectionType.SELECTION_CLIPBOARD;
 const MAX_BYTES = 20 * 1024 * 1024;
+const MAX_FRAME_BYTES = 32 * 1024 * 1024;
+const READ_CHUNK_BYTES = 64 * 1024;
+const SECRET_MIMES = new Set([
+    'application/x-keepass',
+    'application/x-keepassxc',
+    'application/x-bitwarden',
+    'application/x-1password',
+    'application/x-lastpass',
+    'application/x-enpass',
+    'application/x-passwordsafe',
+    'application/x-nspasteboard-concealed',
+    'application/x-nspasteboard-concealed-type',
+    'org.nspasteboard.concealedtype',
+    'org.nspasteboard.transienttype',
+    'x-kde-passwordmanagerhint/secret',
+]);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 function isPopup(win) {
     return win && [win.get_wm_class(), win.get_gtk_application_id()].includes('clipdeck');
+}
+function isSecretMime(mime) {
+    return SECRET_MIMES.has(mime.split(';')[0].trim().toLowerCase());
 }
 function placement(pointer, start, extent, size) {
     const preferred = pointer + 8 + size <= start + extent ? pointer + 8 : pointer - 8 - size;
@@ -25,13 +45,17 @@ function transfer(selection, mime, limit, cancel) {
         selection.transfer_async(CLIP, mime, limit + 1, out, cancel, (source, result) => {
             try {
                 source.transfer_finish(result);
-                out.close(null);
                 if (out.get_data_size() > limit) {
                     throw new Error('クリップボードのサイズが上限を超えました');
                 }
+                out.close(null);
                 resolve(out.steal_as_bytes().get_data());
             } catch (e) {
                 reject(e);
+            } finally {
+                if (!out.is_closed()) {
+                    try { out.close(null); } catch (e) { console.debug('ClipDeck:', e.message); }
+                }
             }
         });
     });
@@ -99,7 +123,7 @@ export default class ClipDeck extends Extension {
         const token = new Gio.Cancellable();
         this._token = token;
         const address = Gio.UnixSocketAddress.new(GLib.build_filenamev([
-            GLib.get_user_runtime_dir(), 'clipdeck-bridge.sock',
+            GLib.get_user_runtime_dir(), 'clipdeck', 'clipdeck-bridge.sock',
         ]));
         new Gio.SocketClient().connect_async(address, token, (client, result) => {
             try {
@@ -113,23 +137,29 @@ export default class ClipDeck extends Extension {
                 this._queue = [];
                 this._writing = false;
                 this._focusChanged();
-                const input = new Gio.DataInputStream({base_stream: connection.get_input_stream()});
-                this._read(input, token);
-            } catch {
+                this._read(connection.get_input_stream(), token, [], 0);
+            } catch (e) {
+                console.debug('ClipDeck connect:', e.message);
                 this._disconnect(token);
             }
         });
     }
-    _disconnect(token) {
+    _disconnect(token, sync = false) {
         if (!token || token !== this._token) {
             return;
         }
         this._token = null;
         token.cancel();
         this._captureCancel?.cancel();
-        this._connection?.close_async(GLib.PRIORITY_DEFAULT, null, (conn, result) => {
-            try { conn.close_finish(result); } catch (e) { console.debug(e.message); }
-        });
+        if (this._connection) {
+            if (sync) {
+                try { this._connection.close(null); } catch (e) { console.debug('ClipDeck:', e.message); }
+            } else {
+                this._connection.close_async(GLib.PRIORITY_DEFAULT, null, (conn, result) => {
+                    try { conn.close_finish(result); } catch (e) { console.debug('ClipDeck:', e.message); }
+                });
+            }
+        }
         this._connection = null;
         this._queue = [];
         if (this._enabled) {
@@ -137,17 +167,66 @@ export default class ClipDeck extends Extension {
             this._delay = Math.min(5000, this._delay * 2);
         }
     }
-    _read(input, token) {
-        input.read_line_async(GLib.PRIORITY_DEFAULT, token, (stream, result) => {
+    _read(input, token, chunks, buffered) {
+        input.read_bytes_async(READ_CHUNK_BYTES, GLib.PRIORITY_DEFAULT, token, (stream, result) => {
             try {
-                const [line] = stream.read_line_finish_utf8(result);
-                if (line === null || token !== this._token) {
+                const gbytes = stream.read_bytes_finish(result);
+                if (token !== this._token) {
+                    return;
+                }
+                const data = gbytes.get_data();
+                if (!data || data.length === 0) {
                     this._disconnect(token);
                     return;
                 }
-                this._dispatch(JSON.parse(line));
-                this._read(input, token);
-            } catch {
+                let start = 0;
+                while (start < data.length) {
+                    const nl = data.indexOf(0x0a, start);
+                    if (nl === -1) {
+                        const tail = start === 0 ? data : data.subarray(start);
+                        if (buffered + tail.length > MAX_FRAME_BYTES) {
+                            console.warn('ClipDeck: 受信フレームが上限を超えました');
+                            this._disconnect(token);
+                            return;
+                        }
+                        chunks.push(tail);
+                        buffered += tail.length;
+                        break;
+                    }
+                    const part = data.subarray(start, nl);
+                    const total = buffered + part.length;
+                    if (total > MAX_FRAME_BYTES) {
+                        console.warn('ClipDeck: 受信フレームが上限を超えました');
+                        this._disconnect(token);
+                        return;
+                    }
+                    let lineBytes;
+                    if (chunks.length === 0) {
+                        lineBytes = part;
+                    } else {
+                        lineBytes = new Uint8Array(total);
+                        let offset = 0;
+                        for (const c of chunks) {
+                            lineBytes.set(c, offset);
+                            offset += c.length;
+                        }
+                        lineBytes.set(part, offset);
+                        chunks = [];
+                        buffered = 0;
+                    }
+                    start = nl + 1;
+                    const line = decoder.decode(lineBytes).trim();
+                    if (line.length > 0) {
+                        this._dispatch(JSON.parse(line));
+                    }
+                }
+                if (token === this._token) {
+                    this._read(input, token, chunks, buffered);
+                }
+            } catch (e) {
+                if (!token.is_cancelled()) {
+                    console.debug('ClipDeck read:', e.message);
+                }
                 this._disconnect(token);
             }
         });
@@ -200,6 +279,7 @@ export default class ClipDeck extends Extension {
         const area = Main.layoutManager.getWorkAreaForMonitor(monitor);
         const rect = {x: area.x, y: area.y, width: area.width, height: area.height};
         this._anchor = {x, y, rect};
+        this._lastToggleUs = GLib.get_monotonic_time();
         this._send({type: 'toggle_popup', pointer_x: x, pointer_y: y, monitor_rect: rect,
             scale: global.display.get_monitor_scale(monitor),
             focused_app: this._previousWindow?.get_wm_class() ?? null});
@@ -228,6 +308,9 @@ export default class ClipDeck extends Extension {
         };
         const hint = types.find(t => t.toLowerCase() === 'x-kde-passwordmanagerhint');
         if (hint && decoder.decode(await read(hint)).replace(/\0/g, '').trim().toLowerCase() === 'secret') {
+            return;
+        }
+        if (types.some(isSecretMime)) {
             return;
         }
         const image = ['image/png', 'image/jpeg', 'image/webp'].find(t => types.includes(t));
@@ -260,6 +343,9 @@ export default class ClipDeck extends Extension {
         }
     }
     _dispatch(message) {
+        if (!message || typeof message !== 'object' || typeof message.type !== 'string') {
+            return;
+        }
         switch (message.type) {
         case 'prepare_popup': this._toggle(); break;
         case 'restore_focus': this._restore(); break;
@@ -267,6 +353,16 @@ export default class ClipDeck extends Extension {
         }
     }
     _paste(msg) {
+        if (typeof msg.mime_type !== 'string' || msg.mime_type.length === 0 || msg.mime_type.length > 255) {
+            return;
+        }
+        if (typeof msg.data_base64 !== 'string' || msg.data_base64.length > MAX_FRAME_BYTES) {
+            return;
+        }
+        if (msg.plain_text_base64 !== undefined && msg.plain_text_base64 !== null
+            && (typeof msg.plain_text_base64 !== 'string' || msg.plain_text_base64.length > MAX_FRAME_BYTES)) {
+            return;
+        }
         const bytes = GLib.base64_decode(msg.data_base64);
         const clipboard = St.Clipboard.get_default();
         const gen = ++this._ownWriteGen;
@@ -290,6 +386,12 @@ export default class ClipDeck extends Extension {
             });
         }
         if (msg.copy_only) {
+            return;
+        }
+        // 直近のユーザー操作（ポップアップ開閉から60秒以内）がない場合は自動キー送出を拒否する
+        const nowUs = GLib.get_monotonic_time();
+        if (!this._lastToggleUs || nowUs - this._lastToggleUs > 60_000_000) {
+            console.warn('ClipDeck: ユーザー操作と無関係な自動貼り付け要求を拒否しました');
             return;
         }
         const current = global.display.focus_window;
@@ -343,7 +445,7 @@ export default class ClipDeck extends Extension {
             GLib.Source.remove(id);
         }
         this._timers.clear();
-        this._disconnect(this._token);
+        this._disconnect(this._token, true);
         this._captureCancel = this._previousWindow = this._selection = this._anchor = this._keyboard = null;
     }
 }

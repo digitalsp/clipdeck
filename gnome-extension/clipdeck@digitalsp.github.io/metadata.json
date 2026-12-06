@@ -1,7 +1,8 @@
 {
-  "uuid": "clipdeck@clipdeck.dev",
+  "uuid": "clipdeck@digitalsp.github.io",
   "name": "ClipDeck",
   "description": "ClipDeck と GNOME Shell を連携し、クリップボードの監視と自動貼り付けを行います。",
   "shell-version": ["45", "46", "47", "48"],
-  "settings-schema": "org.gnome.shell.extensions.clipdeck"
+  "settings-schema": "org.gnome.shell.extensions.clipdeck",
+  "url": "https://github.com/digitalsp/clipdeck"
 }

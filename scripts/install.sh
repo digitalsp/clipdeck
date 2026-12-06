@@ -3,25 +3,37 @@ set -euo pipefail
 umask 077
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-uuid=clipdeck@clipdeck.dev
+uuid=clipdeck@digitalsp.github.io
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 ext="$data/gnome-shell/extensions/$uuid"
 config="${XDG_CONFIG_HOME:-$HOME/.config}"
 backup="${XDG_STATE_HOME:-$HOME/.local/state}/clipdeck/toggle-message-tray.json"
 
 cargo build --release --workspace --locked
-target=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
-install -Dm755 "$target/release/clipdeck" "$HOME/.local/bin/clipdeck.new"
-mv -f -- "$HOME/.local/bin/clipdeck.new" "$HOME/.local/bin/clipdeck"
+target=$(cargo metadata --no-deps --format-version 1 --locked | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+install -d -m755 "$HOME/.local/bin"
+bin_tmp=$(mktemp "$HOME/.local/bin/.clipdeck.XXXXXX")
+install -m755 "$target/release/clipdeck" "$bin_tmp"
+mv -f -- "$bin_tmp" "$HOME/.local/bin/clipdeck"
 install -Dm644 assets/icons/clipdeck.svg "$data/icons/hicolor/scalable/apps/clipdeck.svg"
 for sz in 48 64 128 256 512; do
     install -Dm644 "assets/icons/clipdeck-${sz}.png" "$data/icons/hicolor/${sz}x${sz}/apps/clipdeck.png"
 done
 install -d -m755 "$data/applications"
-bin_escaped=$(printf '%s' "$HOME/.local/bin/clipdeck" | sed 's/[&|\\]/\\&/g')
-sed "s|@CLIPDECK_BIN@|$bin_escaped|g" assets/clipdeck.desktop > "$data/applications/clipdeck.desktop.new"
-chmod 644 "$data/applications/clipdeck.desktop.new"
-mv -f -- "$data/applications/clipdeck.desktop.new" "$data/applications/clipdeck.desktop"
+desktop_tmp=$(mktemp "$data/applications/.clipdeck.desktop.XXXXXX")
+/usr/bin/python3 - assets/clipdeck.desktop "$HOME/.local/bin/clipdeck" "$desktop_tmp" <<'PY'
+import sys
+from pathlib import Path
+src, bin_path, dst = sys.argv[1:]
+if "\n" in bin_path or "\r" in bin_path:
+    raise SystemExit("バイナリパスに改行を含められません")
+escaped = bin_path.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$").replace("%", "%%")
+quoted = f'"{escaped}"'
+text = Path(src).read_text(encoding="utf-8").replace("@CLIPDECK_BIN@", quoted)
+Path(dst).write_text(text, encoding="utf-8")
+PY
+chmod 644 "$desktop_tmp"
+mv -f -- "$desktop_tmp" "$data/applications/clipdeck.desktop"
 gtk-update-icon-cache -f -t "$data/icons/hicolor" 2>/dev/null || true
 update-desktop-database "$data/applications" 2>/dev/null || true
 install -Dm644 scripts/clipdeck.service "$config/systemd/user/clipdeck.service"

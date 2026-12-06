@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 purge=false
 case "${1:-}" in
     '') ;;
@@ -7,12 +8,20 @@ case "${1:-}" in
     *) echo '使い方: uninstall.sh [--purge]' >&2; exit 2 ;;
 esac
 if (( $# > 1 )); then exit 2; fi
+xdg_abs() {
+    local val=$1 fallback=$2
+    if [[ $val == /* ]]; then
+        printf '%s\n' "$val"
+    else
+        printf '%s\n' "$fallback"
+    fi
+}
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-uuid=clipdeck@clipdeck.dev
-data="${XDG_DATA_HOME:-$HOME/.local/share}"
+uuid=clipdeck@digitalsp.github.io
+data=$(xdg_abs "${XDG_DATA_HOME:-}" "$HOME/.local/share")
 ext="$data/gnome-shell/extensions/$uuid"
-config="${XDG_CONFIG_HOME:-$HOME/.config}"
-state="${XDG_STATE_HOME:-$HOME/.local/state}/clipdeck"
+config=$(xdg_abs "${XDG_CONFIG_HOME:-}" "$HOME/.config")
+state="$(xdg_abs "${XDG_STATE_HOME:-}" "$HOME/.local/state")/clipdeck"
 if [[ -e "$config/systemd/user/clipdeck.service" ]]; then
     systemctl --user disable --now clipdeck.service
     rm -f -- "$config/systemd/user/clipdeck.service"
@@ -45,5 +54,9 @@ done
 gtk-update-icon-cache -f -t "$data/icons/hicolor" 2>/dev/null || true
 update-desktop-database "$data/applications" 2>/dev/null || true
 if [[ $purge == true ]]; then
-    rm -rf -- "$data/clipdeck" "$config/clipdeck"
+    for dir in "$data/clipdeck" "$config/clipdeck"; do
+        if [[ -d "$dir" && ! -L "$dir" ]]; then
+            rm -rf -- "$dir"
+        fi
+    done
 fi
