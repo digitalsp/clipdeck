@@ -42,7 +42,13 @@ jobs:
             pkg-config
 
       - name: Install nFPM
-        uses: goreleaser/nfpm-action@v6
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tmp=$(mktemp -d)
+          gh release download --repo goreleaser/nfpm --pattern '*_amd64.deb' -D "$tmp"
+          sudo dpkg -i "$tmp"/*_amd64.deb
+          rm -rf "$tmp"
 
       - name: Build release binary
         run: cargo build --release --workspace --locked
