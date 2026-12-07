@@ -1,7 +1,7 @@
 name: clipdeck
 arch: ${CLIPDECK_ARCH:-amd64}
 platform: linux
-version: ${CLIPDECK_VERSION:-0.1.0}
+version: ${CLIPDECK_VERSION:-0.1.1}
 section: utils
 priority: optional
 maintainer: digitalsp <82262872+digitalsp@users.noreply.github.com>

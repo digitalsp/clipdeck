@@ -2,7 +2,7 @@
 
 pkgname=clipdeck-bin
 _pkgname=clipdeck
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Linux デスクトップ向けのクリップボード履歴アプリ（ビルド済みバイナリ）'
 arch=('x86_64')
